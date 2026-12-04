@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import json
+
+from conftest import PROJECT, vm_uuid
+
+from mdxcli import audit
+
+
+def out(result):
+    return json.loads(result.stdout)
+
+
+# ---- read --------------------------------------------------------------
+
+
+def test_list_defaults_to_mine_with_project_summary(fake, run):
+    r = run("vm", "list")
+    assert r.exit_code == 0, r.output
+    data = out(r)
+    assert {v["name"] for v in data["vms"]} == {"shindo-gpu01", "shindo-old"}
+    assert data["summary"]["project_total"] == 6
+    assert data["summary"]["project_running"] == 2
+    assert data["summary"]["mine_total"] == 2
+    assert data["summary"]["mine_running"] == 1
+
+
+def test_list_all_and_status_filter_do_not_change_summary(fake, run):
+    data = out(run("vm", "list", "--all", "--status", "PowerON"))
+    assert {v["name"] for v in data["vms"]} == {"shindo-gpu01", "tanaka-exp"}
+    assert data["summary"]["project_total"] == 6
+    tanaka = next(v for v in data["vms"] if v["name"] == "tanaka-exp")
+    assert tanaka["owner"] == "unknown"
+
+
+def test_ambiguous_name_is_usage_error(fake, run):
+    r = run("vm", "describe", "dup")
+    assert r.exit_code == 2
+    assert {c["id"] for c in r.exception.details["candidates"]} == {vm_uuid(5), vm_uuid(6)}
+
+
+def test_missing_vm_is_not_found(fake, run):
+    assert run("vm", "describe", "nope").exit_code == 4
+
+
+def test_bad_token_is_auth_error(fake, run):
+    fake.valid_tokens = set()
+    assert run("project", "list").exit_code == 3
+
+
+# ---- power: own VM ------------------------------------------------------
+
+
+def test_own_vm_needs_yes_when_not_interactive(fake, run):
+    r = run("vm", "shutdown", "shindo-gpu01")
+    assert r.exit_code == 11
+    assert fake.mutations() == []
+
+
+def test_own_vm_with_yes(fake, run):
+    r = run("vm", "shutdown", "shindo-gpu01", "--yes", "--wait")
+    assert r.exit_code == 0, r.output
+    assert out(r)["status_after"] == "PowerOFF"
+    assert ("POST", f"/api/vm/{vm_uuid(1)}/shutdown/") in fake.mutations()
+
+
+def test_dry_run_calls_no_mutation(fake, run):
+    r = run("vm", "shutdown", "shindo-gpu01", "--dry-run")
+    assert r.exit_code == 0
+    assert out(r)["dry_run"] is True
+    assert fake.mutations() == []
+    assert audit.read()[-1]["result"] == "dry_run"
+
+
+def test_start_already_running_is_noop(fake, run):
+    r = run("vm", "start", "shindo-gpu01", "--yes")
+    assert r.exit_code == 0
+    assert out(r)["changed"] is False
+    assert fake.mutations() == []
+
+
+def test_interactive_confirm_no_aborts(fake, run, interactive):
+    r = run("vm", "stop", "shindo-gpu01", input="n\n")
+    assert r.exit_code == 0
+    assert fake.mutations() == []
+    assert audit.read()[-1]["result"] == "aborted"
+
+
+# ---- power: someone else's VM --------------------------------------------
+
+
+def test_not_mine_refused_even_with_yes(fake, run):
+    r = run("vm", "shutdown", "tanaka-exp", "--yes")
+    assert r.exit_code == 10
+    assert fake.mutations() == []
+    assert audit.read()[-1]["result"] == "refused"
+
+
+def test_not_mine_flag_requires_terminal(fake, run):
+    r = run("vm", "shutdown", "tanaka-exp", "--i-know-this-is-not-mine", "--yes")
+    assert r.exit_code == 11
+    assert fake.mutations() == []
+
+
+def test_not_mine_interactive_wrong_name_aborts(fake, run, interactive):
+    r = run("vm", "shutdown", "tanaka-exp", "--i-know-this-is-not-mine", input="tanaka\n")
+    assert r.exit_code == 0
+    assert fake.mutations() == []
+
+
+def test_not_mine_interactive_name_and_reason(fake, run, interactive):
+    r = run("vm", "shutdown", "tanaka-exp", "--i-know-this-is-not-mine", input="tanaka-exp\nidle 3 days\n")
+    assert r.exit_code == 0, r.output
+    assert ("POST", f"/api/vm/{vm_uuid(3)}/shutdown/") in fake.mutations()
+    entry = audit.read()[-1]
+    assert entry["forced_not_mine"] is True
+    assert entry["reason"] == "idle 3 days"
+
+
+# ---- destroy --------------------------------------------------------------
+
+
+def test_destroy_own_requires_terminal(fake, run):
+    assert run("vm", "destroy", "shindo-old").exit_code == 11
+    assert fake.mutations() == []
+
+
+def test_destroy_powered_on_refused(fake, run, interactive):
+    assert run("vm", "destroy", "shindo-gpu01", input="shindo-gpu01\n").exit_code == 10
+    assert fake.mutations() == []
+
+
+def test_destroy_own_with_name(fake, run, interactive):
+    r = run("vm", "destroy", "shindo-old", input="shindo-old\n")
+    assert r.exit_code == 0, r.output
+    assert vm_uuid(2) not in fake.vms
+
+
+def test_destroy_not_mine_without_flag_refused(fake, run, interactive):
+    assert run("vm", "destroy", "tanaka-off", input="tanaka-off\n").exit_code == 10
+    assert vm_uuid(4) in fake.vms
+
+
+def test_destroy_not_mine_needs_delete_word(fake, run, interactive):
+    r = run("vm", "destroy", "tanaka-off", "--i-know-this-is-not-mine", input="tanaka-off\ncleanup\nyes\n")
+    assert r.exit_code == 0
+    assert vm_uuid(4) in fake.vms
+    r = run("vm", "destroy", "tanaka-off", "--i-know-this-is-not-mine", input="tanaka-off\ncleanup\ndelete\n")
+    assert r.exit_code == 0, r.output
+    assert vm_uuid(4) not in fake.vms
+
+
+# ---- ownership --------------------------------------------------------------
+
+
+def test_adopt_requires_terminal(fake, run):
+    assert run("vm", "adopt", "tanaka-exp").exit_code == 11
+
+
+def test_adopt_then_operate(fake, run, interactive):
+    assert run("vm", "adopt", "tanaka-exp", input="y\n").exit_code == 0
+    r = run("vm", "shutdown", "tanaka-exp", "--yes")
+    assert r.exit_code == 0, r.output
+
+
+def test_disown_overrides_prefix(fake, run):
+    assert run("vm", "disown", "shindo-gpu01").exit_code == 0
+    assert run("vm", "shutdown", "shindo-gpu01", "--yes").exit_code == 10
+
+
+def test_deploy_registers_vm(fake, run, tmp_path):
+    spec = tmp_path / "spec.yaml"
+    spec.write_text("vm_name: anything-new\npack_type: cpu\n")
+    r = run("vm", "deploy", "--spec", str(spec), "--yes", "--wait")
+    assert r.exit_code == 0, r.output
+    assert out(r)["id"] == vm_uuid(99)
+    data = out(run("vm", "list"))
+    assert "anything-new" in {v["name"] for v in data["vms"]}
+
+
+# ---- config / token ------------------------------------------------------------
+
+
+def test_configure_set_token_from_stdin(fake, run, tmp_path):
+    r = run("configure", "set", "token", "-", input="JWT newtok\n")
+    assert r.exit_code == 0
+    assert 'token = "newtok"' in (tmp_path / "credentials.toml").read_text()
+    assert (tmp_path / "credentials.toml").stat().st_mode & 0o777 == 0o600
+
+
+def test_configure_set_token_rejects_argument(fake, run):
+    assert run("configure", "set", "token", "secret").exit_code == 2
+
+
+def test_configure_list_masks_token(fake, run):
+    r = run("configure", "list")
+    assert "tok" not in out(r)["token"] or out(r)["token"] == "****"
+    assert out(r)["project"] == PROJECT
+
+
+def test_api_get(fake, run):
+    r = run("api", "get", "/api/project/assigned/")
+    assert out(r)[0]["uuid"] == PROJECT
