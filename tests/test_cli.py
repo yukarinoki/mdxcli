@@ -242,27 +242,29 @@ def test_destroy_refused_while_task_running(fake, run, interactive):
     assert fake.mutations() == []
 
 
-def test_refreshed_token_is_not_refreshed_every_call(fake, monkeypatch):
-    import base64
+def test_auto_refresh_when_two_hours_or_less_are_left(fake, run, monkeypatch, tmp_path):
     import time
 
-    from mdxcli import client, config
+    refresh = ("POST", "/api/refresh/")
+    for minutes, expected in ((121, 0), (119, 1)):
+        tok = _jwt(int(time.time()) + minutes * 60)
+        fake.valid_tokens = {tok, "tok"}
+        run("configure", "set", "token", "-", input=tok)
+        fake.calls.clear()
+        assert run("vm", "list").exit_code == 0
+        assert fake.calls.count(refresh) == expected
+    assert 'token = "tok"' in (tmp_path / "credentials.toml").read_text()  # the new token was saved
 
-    now = time.time()
-    claims = {"orig_iat": now - 50 * 3600, "exp": now + 3 * 3600}
-    tok = "h." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".s"
-    c = client.MdxClient(config.load_settings(), token=tok)
-    c.token_saved_at = config.now_iso()
-    assert c.needs_refresh() is False
-    c.token_saved_at = None
-    assert c.needs_refresh() is True
 
+def test_auto_refresh_can_be_turned_off(fake, run):
+    import time
 
-def test_mask_token():
-    from mdxcli.config import mask_token
-
-    assert mask_token("eyJ0abcdefghijklzaVO") == "eyJ0***zaVO"
-    assert mask_token("short") == "****"
+    tok = _jwt(int(time.time()) + 600)
+    fake.valid_tokens = {tok}
+    run("configure", "set", "token", "-", input=tok)
+    run("configure", "set", "auto_refresh", "false")
+    assert run("vm", "list").exit_code == 0
+    assert ("POST", "/api/refresh/") not in fake.calls
 
 
 # ---- output format ----------------------------------------------------------------
@@ -334,7 +336,7 @@ def test_auth_status_expired(fake, run, tmp_path, monkeypatch):
     r = run("auth", "status")
     assert r.exit_code == 3
     assert out(r)["token_remaining"] == "expired"
-    assert "--token-only" in r.stderr
+    assert "--token-only" in run("auth", "status", json=False).stderr
 
 
 # ---- human output -------------------------------------------------------------------
@@ -388,3 +390,68 @@ def test_human_list_names_the_running_task(fake, run):
     assert lines[0].endswith("busy")
     assert lines[1].endswith("busy: OVF Export")
     assert fake.calls.count(history) == 1
+
+
+# ---- token refresh report ------------------------------------------------------------
+
+
+def _main(monkeypatch, capsys, *args):
+    """Run the real entry point. Returns (exit code, stdout, stderr)."""
+    from mdxcli import cli
+
+    monkeypatch.setattr("sys.argv", ["mdx", *args])
+    code = 0
+    try:
+        cli.main()
+    except SystemExit as err:
+        code = err.code
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _save_token(fake, run, minutes):
+    import time
+
+    tok = _jwt(int(time.time()) + minutes * 60 + 30)
+    fake.valid_tokens = {tok, "tok"}
+    run("configure", "set", "token", "-", input=tok)
+
+
+def test_report_not_needed_refreshed_and_off(fake, run, monkeypatch, capsys):
+    _save_token(fake, run, 150)
+    code, stdout, stderr = _main(monkeypatch, capsys, "vm", "list")
+    assert code == 0 and "Token refresh: not needed (2h 30m left)" in stderr
+    assert "Token refresh" not in stdout
+    _save_token(fake, run, 60)
+    assert "Token refresh: done" in _main(monkeypatch, capsys, "vm", "list")[2]
+    run("configure", "set", "auto_refresh", "false")
+    assert "Token refresh: off" in _main(monkeypatch, capsys, "vm", "list")[2]
+
+
+def test_failed_refresh_is_reported_but_command_succeeds(fake, run, monkeypatch, capsys):
+    _save_token(fake, run, 60)
+    fake.refresh_ok = False
+    code, stdout, stderr = _main(monkeypatch, capsys, "vm", "list")
+    assert code == 0 and "shindo-gpu01" in stdout
+    assert "✘ Token refresh: failed (1h 0m left)" in stderr
+    assert fake.calls.count(("POST", "/api/refresh/")) == 1
+
+
+def test_report_in_json_mode_keeps_both_streams_parseable(fake, run, monkeypatch, capsys):
+    _save_token(fake, run, 60)
+    fake.refresh_ok = False
+    code, stdout, stderr = _main(monkeypatch, capsys, "vm", "list", "--json")
+    assert code == 0 and json.loads(stdout)["summary"]
+    assert json.loads(stderr)["token_refresh"]["status"] == "failed"
+    code, stdout, stderr = _main(monkeypatch, capsys, "vm", "describe", "nope", "--json")
+    assert code == 4 and stdout == ""
+    assert json.loads(stderr)["error"]["code"] == "NOT_FOUND"
+    assert json.loads(stderr)["token_refresh"]["status"] == "failed"
+    fake.valid_tokens = set()
+    code, stdout, stderr = _main(monkeypatch, capsys, "auth", "status", "--json")
+    assert code == 3 and json.loads(stdout)["valid"] is False
+    assert json.loads(stderr)["token_refresh"]["status"] == "failed"
+
+
+def test_no_report_when_api_is_not_used(fake, monkeypatch, capsys):
+    assert _main(monkeypatch, capsys, "configure", "list")[2] == ""

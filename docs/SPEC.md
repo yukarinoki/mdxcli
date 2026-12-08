@@ -67,7 +67,8 @@ endpoint = "https://oprpl.mdx.jp"
 project = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"   # デフォルトのプロジェクト ID
 user = "shindo"                                    # 自分の識別名（監査ログと名前規約に使う）
 owner_prefix = "shindo-"                           # この接頭辞で始まる VM は自分のものとみなす（研究室の規約: `<ユーザー名>-`）。空文字なら無効
-refresh_interval_min = 30                          # 前回の更新からこの分数が経ったらトークンを更新する
+refresh_below_min = 120                            # 残りがこの分数以下になったらトークンを更新する
+auto_refresh = true                                # false にすると自動では更新しない
 
 [profile.taura-lab]
 project = "..."
@@ -94,9 +95,21 @@ token_saved_at = "2026-12-04T13:00:00+09:00"
 
 ### 2.5 トークンの更新
 
-- `auto_refresh = true`（既定）のとき、コマンドを実行する前に次の条件で `POST /api/refresh/` を呼び、新しいトークンを `credentials.toml` に保存する。
-  - トークンが JWT で `iat`（または `orig_iat`）と `exp` を持つなら、有効期間の半分を過ぎたとき。`orig_iat` は更新しても変わらないため、`token_saved_at` のほうが新しければそちらを起点にする。
-  - そうでなければ、`token_saved_at` から `refresh_interval_min` 分以上経ったとき（`token_saved_at` が分からない、貼り付けたばかりのトークンは更新しない）。
+- `auto_refresh = true`（既定）のとき、コマンドを実行する前にトークンの残り時間（JWT の `exp`）を見て、`refresh_below_min` 分（既定 120）以下なら `POST /api/refresh/` を呼び、新しいトークンを `credentials.toml` に保存する。
+  - トークンは 3 時間有効なので、使っている間は約 1 時間ごとに更新される。最後に使ってから少なくとも約 2 時間は有効。
+  - 更新するのはコマンドを実行したときだけ。裏で延ばし続けることはしない。
+  - 更新に失敗しても、今のトークンのままコマンドを続ける。コマンドが成功すれば終了コードは 0 のまま。
+  - `auto_refresh = false` のときは、401 が返っても更新しない。
+- API を使ったコマンドの最後に、更新の結果を **stderr** に出す（stdout の結果には混ざらない）。
+
+  | `status` | text の表示 | 意味 |
+  |---|---|---|
+  | `not_needed` | `Token refresh: not needed (2h 35m left)` | 残りが十分あり、更新しなかった |
+  | `refreshed` | `✔ Token refresh: done (2h 59m left)` | 更新して保存した |
+  | `failed` | `✘ Token refresh: failed (1h 20m left)` と理由 | 更新に失敗した |
+  | `disabled` | `Token refresh: off (2h 35m left)` | 自動更新を止めている |
+
+  `--json` のときは `{"token_refresh": {"status", "error", "token_expires_at", "token_remaining"}}` を 1 行で出す。コマンドがエラーになったときは、エラーの JSON に `token_refresh` を含めて 1 つにまとめる。
 - API が 401 を返したら、1 回だけ更新してから再試行する。それでも 401 なら終了コード 3（認証エラー）で終わり、「ポータルでトークンを再発行して `mdx configure` してください」と案内する。
 - `credentials.toml` には `.lock` で排他ロック（`fcntl.flock`）を取ってから書き込む。一時ファイルに書いてから rename する。複数のコマンドを同時に実行しても壊れないようにするため。
 

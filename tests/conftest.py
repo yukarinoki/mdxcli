@@ -34,6 +34,7 @@ class FakeMdx:
         self.calls: list[tuple[str, str]] = []
         self.valid_tokens = {"tok"}
         self.max_page = 100
+        self.refresh_ok = True
         self.task_status = "Completed"
 
     def mutations(self):
@@ -43,7 +44,7 @@ class FakeMdx:
         path = request.url.path
         self.calls.append((request.method, path))
         if path == "/api/refresh/":
-            if json.loads(request.content)["token"] not in self.valid_tokens:
+            if json.loads(request.content)["token"] not in self.valid_tokens or not self.refresh_ok:
                 return httpx.Response(400, json={"detail": "expired"})
             return httpx.Response(200, json={"token": "tok"})
         auth = request.headers.get("Authorization", "")

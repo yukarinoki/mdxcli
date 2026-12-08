@@ -113,6 +113,19 @@ def auth_refresh(d: Data) -> None:
         click.echo(dim("  Not saved, because the token comes from MDX_TOKEN."))
 
 
+def token_refresh(d: Data) -> None:
+    """One line on stderr after every command that used the API."""
+    left = d["token_remaining"]
+    suffix = "" if not left else " (expired)" if left == "expired" else f" ({left.removeprefix('0h ')} left)"
+    if d["status"] == "failed":
+        click.echo(f"{style('✘ Token refresh: failed' + suffix, fg='red', bold=True)}", err=True)
+        click.echo(f"  {d['error']}", err=True)
+    elif d["status"] == "refreshed":
+        click.echo(style("✔ Token refresh: done" + suffix, fg="green"), err=True)
+    else:
+        click.echo(dim({"not_needed": "Token refresh: not needed", "disabled": "Token refresh: off"}[d["status"]] + suffix), err=True)
+
+
 def configure_list(d: Data) -> None:
     fields([
         ("Profile", d["profile"]),

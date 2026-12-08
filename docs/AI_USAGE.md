@@ -49,6 +49,7 @@
 
 - **必ず `--json` を付ける**（例: `mdx vm list --json`）。付けないと人向けの text で出る。stdout には JSON が 1 つだけ出る。以下の出力例はすべて `--json` を付けたもの。
 - `--json` を付けたとき、エラーは stderr に `{"error": {"code": "...", "message": "...", "details": {...}}}` の形で出る。
+- 成功したときも stderr に `{"token_refresh": {"status": "not_needed", ...}}` が出る。**エラーではない**ので、成否は終了コードで判断する。stdout の JSON を読むときは `2>&1` で混ぜない。`status` が `failed` なら、トークンの再発行が必要になりそうだと利用者に伝える。
 - `<vm>` には UUID を使うのが確実。名前で指定して同名の VM が複数あると終了コード 2 になる。
 
 ### VM 一覧（`mdx vm list`）

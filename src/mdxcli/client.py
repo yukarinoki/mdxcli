@@ -6,13 +6,12 @@ import base64
 import json
 import sys
 import time
-from datetime import datetime
 from typing import Any
 
 import httpx
 
 from . import config
-from .errors import ApiError, AuthError, NotFoundError
+from .errors import ApiError, AuthError, MdxError, NotFoundError
 
 # Tests replace this with httpx.MockTransport.
 TRANSPORT: httpx.BaseTransport | None = None
@@ -23,19 +22,14 @@ OFF_STATUSES = ("PowerOFF", "Deallocated")
 PAGE_SIZE = 100  # the server caps page_size at 100
 
 
-def _jwt_times(token: str) -> tuple[float | None, float | None]:
-    """(issued, exp) from the JWT payload, without verifying it. (None, None) if not a JWT.
-
-    mdx tokens only carry orig_iat, which may stay at the first login across refreshes.
-    """
+def _jwt_exp(token: str) -> float | None:
+    """Expiry (Unix time) from the JWT payload, without verifying it. None if not a JWT."""
     try:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
-        claims = json.loads(base64.urlsafe_b64decode(payload))
-        iat = claims.get("iat") or claims.get("orig_iat")
-        return (float(iat) if iat else None, float(claims["exp"]) if "exp" in claims else None)
+        return float(json.loads(base64.urlsafe_b64decode(payload))["exp"])
     except Exception:
-        return None, None
+        return None
 
 
 class MdxClient:
@@ -48,6 +42,9 @@ class MdxClient:
         self.token_saved_at: str | None = cred.get("token_saved_at")
         self.http = httpx.Client(base_url=settings.endpoint, timeout=60.0, transport=TRANSPORT)
         self._refreshed_this_run = False
+        # Outcome of the automatic refresh: None (no request yet), not_needed, disabled, refreshed, failed
+        self.refresh_status: str | None = None
+        self.refresh_error: str | None = None
 
     # ---- low level -------------------------------------------------------
 
@@ -74,12 +71,8 @@ class MdxClient:
     def request(self, method: str, path: str, *, expect: tuple[int, ...] = (200,), **kwargs: Any) -> Any:
         self.maybe_refresh()
         resp = self._send(method, path, **kwargs)
-        if resp.status_code == 401 and not self._refreshed_this_run:
-            try:
-                self.refresh()
-            except AuthError:
-                pass
-            else:
+        if resp.status_code == 401 and self.settings.auto_refresh and not self._refreshed_this_run:
+            if self._auto_refresh():
                 resp = self._send(method, path, **kwargs)
         if resp.status_code == 401:
             raise AuthError(
@@ -106,11 +99,11 @@ class MdxClient:
         """POST /api/refresh/ and persist the new token."""
         if not self.token:
             raise AuthError("No token configured.")
+        self._refreshed_this_run = True  # at most one attempt per run, even if it fails
         try:
             resp = self.http.post("/api/refresh/", json={"token": self.token}, headers={"Accept": "application/json"})
         except httpx.HTTPError as exc:
             raise ApiError(f"Token refresh failed: {exc}") from exc
-        self._refreshed_this_run = True
         if resp.status_code != 200 or "token" not in (_body(resp) or {}):
             raise AuthError(
                 "Token refresh failed. Issue a new token on the mdx portal and run: mdx configure --token-only"
@@ -123,30 +116,30 @@ class MdxClient:
 
     def token_expires_at(self) -> float | None:
         """Expiry (Unix time) written in the token itself, if any."""
-        return _jwt_times(self.token)[1] if self.token else None
+        return _jwt_exp(self.token) if self.token else None
 
     def needs_refresh(self) -> bool:
-        if not self.token or not self.settings.auto_refresh or self._refreshed_this_run:
+        """True when less than refresh_below_min is left. A new token lasts 3 hours."""
+        if not self.settings.auto_refresh or self._refreshed_this_run:
             return False
-        iat, exp = _jwt_times(self.token)
-        now = time.time()
-        if iat and self.token_saved_at:
-            iat = max(iat, datetime.fromisoformat(self.token_saved_at).timestamp())
-        if iat and exp and exp > iat:
-            return now > iat + (exp - iat) / 2  # past half of the lifetime
-        if self.settings.refresh_interval_min <= 0:
-            return False
-        if not self.token_saved_at:
-            return False  # unknown age (fresh paste): don't rotate it blindly
-        age = now - datetime.fromisoformat(self.token_saved_at).timestamp()
-        return age > self.settings.refresh_interval_min * 60
+        exp = self.token_expires_at()
+        return exp is not None and exp - time.time() <= self.settings.refresh_below_min * 60
 
     def maybe_refresh(self) -> None:
         if self.needs_refresh():
-            try:
-                self.refresh()
-            except AuthError:
-                pass  # the real request will report the auth error
+            self._auto_refresh()
+        elif self.refresh_status is None:
+            self.refresh_status = "not_needed" if self.settings.auto_refresh else "disabled"
+
+    def _auto_refresh(self) -> bool:
+        """Refresh without stopping the command: the current token may still work."""
+        try:
+            self.refresh()
+        except MdxError as err:
+            self.refresh_status, self.refresh_error = "failed", err.message
+            return False
+        self.refresh_status = "refreshed"
+        return True
 
     # ---- endpoints -------------------------------------------------------
 

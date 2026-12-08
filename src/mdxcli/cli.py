@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import getpass
+import json
 import os
 import sys
 import time
@@ -23,6 +24,7 @@ from .safety import D, NOT_MINE_FLAG, W, Context, guarded_action
 
 _error_format = "text"
 _FORMAT_KEY = "mdxcli.format"
+_app: App | None = None  # the running command, for the report at the end
 
 HELP_DESK = "mdx-help@mdx.jp"
 
@@ -107,17 +109,50 @@ def cli(ctx, profile, project, endpoint, no_color, debug):
     Output is for humans. Add --json or --table to any command to change it.
     """
     ui.NO_COLOR = no_color or bool(os.environ.get("NO_COLOR"))
-    ctx.obj = App(profile, project, endpoint, debug)
+    global _app
+    ctx.obj = _app = App(profile, project, endpoint, debug)
 
 
 cli.params += _format_options()  # also accept them before the command
 
 
+def _token_refresh() -> dict[str, Any] | None:
+    """What happened to the token during this command. None if the API was not used."""
+    client = _app._client if _app else None
+    if client is None or client.refresh_status is None:
+        return None
+    exp = client.token_expires_at()
+    return {
+        "status": client.refresh_status,
+        "error": client.refresh_error,
+        "token_expires_at": datetime.fromtimestamp(exp).astimezone().isoformat(timespec="seconds") if exp else None,
+        "token_remaining": _remaining(exp),
+    }
+
+
+def _report_token_refresh() -> None:
+    """Goes to stderr, so it never mixes with the result on stdout."""
+    info = _token_refresh()
+    if info is None:
+        return
+    if _error_format == "json":
+        click.echo(json.dumps({"token_refresh": info}, ensure_ascii=False), err=True)
+    else:
+        pretty.token_refresh(info)
+
+
 def main() -> None:
+    global _app, _error_format
+    _app, _error_format = None, "text"
+    reported = False
     try:
         cli.main(standalone_mode=False)
     except MdxError as err:
-        emit_error(err.to_dict(), _error_format)
+        payload = err.to_dict()
+        if _error_format == "json":  # keep stderr a single JSON object
+            payload["token_refresh"] = _token_refresh()
+            reported = True
+        emit_error(payload, _error_format)
         sys.exit(err.exit_code)
     except click.exceptions.Abort:
         ui.echo("Aborted.")
@@ -127,6 +162,9 @@ def main() -> None:
         sys.exit(2)
     except click.exceptions.Exit as err:
         sys.exit(err.exit_code)
+    finally:
+        if not reported:
+            _report_token_refresh()
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +284,7 @@ def configure_set(app: App, key, value):
     if key not in config.CONFIG_KEYS:
         raise UsageError(f"Unknown key '{key}'. Valid keys: token, {', '.join(config.CONFIG_KEYS)}")
     conf = config.read_config(app.settings.profile)
-    if key == "refresh_interval_min":
+    if key == "refresh_below_min":
         conf[key] = int(value)
     elif key == "auto_refresh":
         conf[key] = value.lower() in ("1", "true", "yes", "on")
@@ -292,6 +330,13 @@ def auth():
     """Token status and refresh."""
 
 
+def _remaining(exp: float | None) -> str | None:
+    if not exp:
+        return None
+    minutes = int(exp - time.time()) // 60
+    return f"{minutes // 60}h {minutes % 60}m" if exp > time.time() else "expired"
+
+
 def _token_times(app: App) -> dict[str, Any]:
     """When the token was saved and when it expires. ISO 8601 in JSON, shorter for humans."""
     c = app.client
@@ -304,11 +349,7 @@ def _token_times(app: App) -> dict[str, Any]:
             return None
         return t.isoformat(timespec="seconds") if app.output == "json" else t.strftime("%Y-%m-%d %H:%M")
 
-    remaining = None
-    if exp:
-        minutes = int(exp - time.time()) // 60
-        remaining = f"{minutes // 60}h {minutes % 60}m" if exp > time.time() else "expired"
-    return {"token_saved_at": show(saved), "token_expires_at": show(expires), "token_remaining": remaining}
+    return {"token_saved_at": show(saved), "token_expires_at": show(expires), "token_remaining": _remaining(exp)}
 
 
 @auth.command("status")
@@ -325,7 +366,8 @@ def auth_status(app: App):
         valid = False
     emit({"valid": valid, "profile": app.settings.profile, "token_source": c.token_source, **_token_times(app)}, app.output, pretty.auth_status)
     if not valid:
-        ui.echo("Issue a new token on the mdx portal and run: mdx configure --token-only")
+        if app.output != "json":
+            ui.echo("Issue a new token on the mdx portal and run: mdx configure --token-only")
         sys.exit(3)
 
 
