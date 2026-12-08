@@ -72,6 +72,11 @@ def current_status(client: MdxClient, vm_id: str) -> str | None:
     return normalize(client.vm_get(vm_id))["status"]
 
 
+def tools_running(detail: dict[str, Any]) -> bool:
+    """VMware Tools runs inside the VM, so this also tells whether its OS is up."""
+    return "実行されています" in ((detail.get("vmware_tools") or {}).get("status") or "")
+
+
 def percent(tasks: list[dict[str, Any]]) -> str | None:
     """Progress of the first running task, as the portal shows it."""
     return next((f"{t['progress']}%" for t in tasks if t.get("status", "Running") == "Running" and t.get("progress") is not None), None)

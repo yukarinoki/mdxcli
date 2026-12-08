@@ -279,7 +279,7 @@ def _private_ips(nets: list[Data]) -> str:
     ips = [ip for n in nets for ip in n.get("ipv4_address") or []]
     real = [ip for ip in ips if ip[:1].isdigit()]
     if ips and not real:
-        return style("being assigned (takes about 5 minutes)", fg="yellow")
+        return style("being assigned (about 2 min)", fg="yellow")
     return ", ".join(real)
 
 

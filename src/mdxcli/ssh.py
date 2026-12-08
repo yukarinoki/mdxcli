@@ -17,12 +17,12 @@ from typing import Any
 
 import httpx
 
-from . import config, ui
+from . import config, ui, vms
 from .client import MdxClient
 from .errors import ApiError, MdxError, UsageError, WaitTimeout
 
 MY_IP_URL = "https://checkip.amazonaws.com"  # answers with the caller's IPv4 address; nothing else is sent
-POLL_INTERVAL = 5.0
+POLL_INTERVAL = 10.0  # as often as the portal does
 INCLUDE_NOTE = "# Added by mdxcli: SSH settings of your mdx VMs. Delete these two lines to undo."
 
 
@@ -183,13 +183,15 @@ def private_ip(detail: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def wait_private_ip(client: MdxClient, vm_id: str, known_host: str | None = None, timeout: float = 900) -> tuple[str, str] | None:
+def wait_private_ip(client: MdxClient, vm_id: str, sp: ui.Spinner, known_host: str | None = None, timeout: float = 900) -> tuple[str, str] | None:
     """None if known_host, the address used last time, answers first: then nothing has to be set up."""
     deadline = time.monotonic() + timeout
     while True:
-        found = private_ip(client.vm_get(vm_id))
+        detail = client.vm_get(vm_id)
+        found = private_ip(detail)
         if found:
             return found
+        sp.note("OS is up" if vms.tools_running(detail) else "OS is booting")
         if known_host and reachable(known_host, timeout=3):
             return None
         if time.monotonic() >= deadline:
@@ -286,7 +288,8 @@ def _wait_tasks(client: MdxClient, project: str, known: set[str], host: str, exp
             raise ApiError(f"mdx could not apply the change. {'; '.join(failed)}")
         if all(t.get("status") == "Completed" for t in tasks.values()) and (len(tasks) >= expected or polls >= 3):
             return
-        sp.note("  ".join(f"{name} {'✔' if t.get('status') == 'Completed' else str(t.get('progress') or 0) + '%'}" for name, t in tasks.items()))
+        # No percentage: mdx reports 20% for these from start to finish.
+        sp.note("  ".join(f"{name} {'✔' if t.get('status') == 'Completed' else '…'}" for name, t in tasks.items()))
         if time.monotonic() >= deadline:
             raise WaitTimeout("The network change is still being applied. Try again in a few minutes.")
         polls += 1
@@ -299,7 +302,7 @@ def apply(client: MdxClient, project: str, vm_id: str, p: dict[str, Any], record
     Everything created is recorded before waiting, so it can always be cleaned up.
     """
     known = {h["uuid"] for h in client.recent_project_history(project)}
-    with ui.Spinner("Setting up the network (2 to 3 minutes)", keep=True) as sp:
+    with ui.Spinner("Setting up the network (about 2 min)", keep=True) as sp:
         if p["dnat"]:
             _send_dnat(client, project, vm_id, p, record)
         if p["acl"]:

@@ -708,8 +708,7 @@ def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, tim
               "status_before": v["status"], "status_after": v["status"]}, app.output, pretty.vm_action)
         return
     if action == "deallocate" and v["status"] == "PowerON":
-        tools = (app.client.vm_get(v["id"]).get("vmware_tools") or {}).get("status") or ""
-        if "実行されています" in tools:
+        if vms.tools_running(app.client.vm_get(v["id"])):
             warning = [*warning, "The VM is running. It will be shut down first."]
         else:  # mdx can't shut it down cleanly, so a human has to decide
             warning = [*warning, "VMware Tools is not running in this VM, so mdx will", "FORCE it off. Unsaved data may be lost."]
@@ -968,8 +967,8 @@ def _ssh_prepare(app: App, v: dict[str, Any], user: str | None, key: str | None,
         _wait_status(app, v, ("PowerON",), 600, f"Starting {v['name']}", keep=True)
     found = ssh.private_ip(app.client.vm_get(v["id"]))
     if not found:
-        with ui.Spinner("Waiting for the IP address (about 5 minutes after start)", keep=True):
-            found = ssh.wait_private_ip(app.client, v["id"], None if confirm or source else entry.get("host"))
+        with ui.Spinner("Waiting for a private IP (about 2 min)", keep=True) as sp:
+            found = ssh.wait_private_ip(app.client, v["id"], sp, None if confirm or source else entry.get("host"))
         if not found:  # what was set up last time still works
             ssh.save(v["id"], user=user, identity_file=key)
             return {}
@@ -1065,6 +1064,7 @@ def _ssh_command(app: App, name: str) -> str:
 def _connect(app: App, v: dict[str, Any], entry: dict[str, Any]) -> None:
     ui.echo(ui._style(f"→ {entry['user']}@{v['name']} ({entry['host']})", "green", True))
     ui.echo(f"  Same as:  {ui._style(_ssh_command(app, v['alias'] or v['name']), 'cyan', True)}")
+    ui.echo()
     raise click.exceptions.Exit(subprocess.call(ssh.command(v["id"], entry)))
 
 

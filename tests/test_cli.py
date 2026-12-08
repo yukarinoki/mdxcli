@@ -933,3 +933,26 @@ def test_up_and_down_are_start_and_deallocate(fake, run):
     r = run("vm", "down", "shindo-old", "--yes", "--wait")
     assert (out(r)["action"], out(r)["status_after"]) == ("deallocate", "Deallocated")
     assert run("vm", "down", "tanaka-exp", "--yes").exit_code == 10
+
+
+def test_waiting_for_the_private_ip_tells_whether_the_os_is_up(fake):
+    from mdxcli import config
+    from mdxcli.client import MdxClient
+
+    v = fake.vms[vm_uuid(1)]
+    net, v["vmware_tools"] = v["service_networks"][0], {"status": "実行されていません"}
+    net["ipv4_address"] = ["takes about 5 minutes"]
+    notes = []
+
+    class Sp:
+        def note(self, text):  # the VM gets one step further after every look
+            notes.append(text)
+            if len(notes) == 1:
+                v["vmware_tools"]["status"] = "最新バージョンが実行されています"
+            else:
+                net["ipv4_address"] = ["10.0.0.1"]
+
+    before = len(fake.calls)
+    assert ssh.wait_private_ip(MdxClient(config.load_settings()), vm_uuid(1), Sp()) == ("10.0.0.1", "Lab network")
+    assert notes == ["OS is booting", "OS is up"]
+    assert len(fake.calls) - before == 3  # one request per look
