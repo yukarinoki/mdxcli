@@ -684,6 +684,20 @@ DNAT と ACL を直接扱うコマンドはまだない。SSH に必要な分は
 **API**: `POST /api/dnat/` と `PUT|DELETE /api/dnat/{id}/`（`pool_address`, `segment`, `dst_address`）、`POST /api/acl/` と `DELETE /api/acl/{id}/`（`segment`, `protocol`, `src_address`, `src_mask`, `src_port`, `dst_address`, `dst_mask`, `dst_port`）、`GET /api/global_ip/project/{project_id}/assignable/`。
 端末のグローバル IP は `https://checkip.amazonaws.com` で調べる（`--from` を付けたときと、誰でも接続できるときは使わない）。
 
+### 7.11 vm（初期設定）
+
+#### `mdx vm init <vm> [--script FILE]`
+自分で書いたシェルスクリプト（既定は `~/.mdxcli/init.sh`）を、SSH 越しに VM で実行する。必要なら `vm login` と同じ手順で起動し、DNAT と ACL を用意する。
+
+- `init.sh` がなければひな形を書いて中身を見せ、そのまま実行するか聞く（既定は実行しない）。
+- `mdx vm create` の質問形式では、`init.sh` があるときだけ、作成後に実行するか聞く（既定は実行する）。Linux で、作成後に起動し、完了を待つ場合だけ。`--spec` のときは聞かない。
+- ログインユーザーの権限で `bash` で実行する。mdx の Ubuntu テンプレートでは `sudo` にパスワードは要らない。質問には答えられない（標準入力は空）。
+- 出力は stderr に流し、VM の `~/.mdx-init/log` にも残す（最後の 1 回分）。スクリプトも `~/.mdx-init/script` に残る。
+- **接続が切れても、Ctrl-C を押しても、スクリプトは VM で動き続ける。** 切れたときは 3 回までつなぐ。実行ごとの ID で見分けるので、二重には実行しない。前の実行がまだ動いていれば、新しく始めずにそちらの出力を見せる。
+- 初めてつなぐ VM のホスト鍵は自動で受け入れる（`StrictHostKeyChecking=accept-new`）。前と違う鍵は拒否する。
+- スクリプトが失敗したら終了コード 1。VM はそのまま残る。直してから同じコマンドでやり直せる。
+- **自分の VM だけ**（他人の VM は終了コード 10）。人が端末で使うためのコマンドで、端末でなければ終了コード 11。監査ログに残す。
+
 ---
 
 ## 8. 内部構成（実装の指針）
@@ -695,6 +709,7 @@ src/mdxcli/
   cli.py             # click のコマンド定義。表示と終了コードの変換だけを担当する
   client.py          # MdxClient: HTTP、認証ヘッダ、401 のときの更新と再試行
   config.py          # 設定と認証情報の読み書き（ロック付き）
+  initvm.py          # 初期設定のスクリプトの実行
   ownership.py       # owned.json と所有者の判定
   safety.py          # 安全レベルの判定、確認プロンプト、TTY の確認
   audit.py           # 監査ログ
@@ -725,6 +740,7 @@ tests/
 
 - [ ] 質問形式の create（偽の API でのテストのみ）と、GPU の VM の作成
 - [ ] `vm login` と `vm ssh-configure`（DNAT と ACL の削除は確認済み。作成と変更は偽の API でのテストのみ）
+- [ ] `vm init`（VM 側の処理は手元のシェルでテスト済み。本物の VM では未確認）
 - [ ] deallocate（偽の API でのテストのみ）
 - [ ] clone と destroy の実行（偽の API でのテスト、または dry-run のみ）
 - [ ] トークンの更新を何回も続けられるか（更新できる期間に上限があるか）

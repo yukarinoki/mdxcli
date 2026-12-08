@@ -20,7 +20,7 @@ from typing import Any
 import click
 import yaml
 
-from . import audit, config, create, points, pretty, ssh, ui, vms
+from . import audit, config, create, initvm, points, pretty, ssh, ui, vms
 from .client import OFF_STATUSES, VM_STATUSES, MdxClient
 from .errors import ApiError, MdxError, NeedsHuman, NotFoundError, SafetyRefused, UsageError, WaitTimeout
 from .output import emit, emit_error
@@ -857,7 +857,7 @@ def _wait_created(app: App, reg: Registry, name: str, source: str, timeout: int,
 @pass_app
 def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
     """Create a VM. Asks for the settings step by step. It is registered as yours."""
-    summary = login = None
+    summary = login = init = None
     if spec_file:
         spec = yaml.safe_load(spec_file) or {}
         if name:
@@ -870,6 +870,10 @@ def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
         spec, summary, login = create.ask(app.client, app.project(), app.settings.owner_prefix, taken, name)
         wait = True if wait is None else wait
         ui.echo()
+        path = initvm.default_path()
+        if wait and spec["power_on"] and spec["os_type"] == "Linux" and not dry_run and path.exists() and click.confirm(f"Run your init script ({path}) when it is ready?", default=True, err=True):
+            init = path, initvm.read(path)  # read now: a problem should show up before the VM exists
+            summary = [*summary, ("Init", str(path))]
     else:
         raise UsageError("Not at a terminal, so the settings can't be asked. Pass them with --spec FILE.")
     if not _confirm_create(app, "Create VM", spec, dry_run, yes, "vm create", summary):
@@ -880,7 +884,14 @@ def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
     if vm_id and login:
         ssh.save(vm_id, name=spec["vm_name"], user=login, identity_file=_private_key_of(spec["shared_key"]))
     emit({"action": "create", "name": spec["vm_name"], "id": vm_id, "status_after": status_after, "changed": True, "dry_run": False,
-          "login_user": login, "response": resp}, app.output, pretty.vm_action)
+          "login_user": login, "init_script": str(init[0]) if init else None, "response": resp}, app.output, pretty.vm_action)
+    if init and vm_id:
+        v = app.resolve(vm_id)
+        if v["status"] != "PowerON":  # mdx is about to start it by itself
+            _wait_status(app, v, ("PowerON",), 600, f"Starting {v['name']}", keep=True)
+            v = app.resolve(vm_id)
+        _run_init(app, v, *init)
+        ui.echo(f"{ui._style('✔', 'green', True)} Init script finished on {v['name']}")
 
 
 # The old name, kept so that existing scripts work.
@@ -1026,10 +1037,19 @@ def vm_login(app: App, vm_ref, user, key, source):
     if not ui.is_interactive():
         raise NeedsHuman("mdx vm login must be run by a human at a terminal.")
     v = app.resolve(vm_ref)
+    entry, command = _reach(app, v, user, key, source)
+    if entry:
+        _connect(app, v, entry)
+    raise click.exceptions.Exit(subprocess.call(command))
+
+
+def _reach(app: App, v: dict[str, Any], user: str | None = None, key: str | None = None,
+           source: str | None = None) -> tuple[dict[str, Any] | None, list[str]]:
+    """Make the VM answer on SSH. Returns our settings (None if the user's own SSH config is used) and the ssh command."""
     entry = ssh.load().get(v["id"], {})
     if entry.get("host") and not (user or key or source):
         if ssh.reachable(entry["host"]):
-            _connect(app, v, entry)
+            return entry, ssh.command(v["id"], entry)
         ui.echo(ui._style(f"{entry['host']} doesn't answer. Checking the VM.", "yellow"))
     elif not entry.get("host"):
         path = Path(app.settings.ssh_config).expanduser()
@@ -1037,7 +1057,7 @@ def vm_login(app: App, vm_ref, user, key, source):
         # Through a proxy we can't test the address ourselves, so let ssh try.
         if own and (own.get("proxyjump") or own.get("proxycommand") or ssh.reachable(own["hostname"], int(own.get("port", 22)))):
             ui.echo(f"Using '{ssh.alias(v['name'])}' in {app.settings.ssh_config}.")
-            raise click.exceptions.Exit(subprocess.call(["ssh", "-F", str(path), ssh.alias(v["name"])]))
+            return None, ["ssh", "-F", str(path), ssh.alias(v["name"])]
     _ssh_prepare(app, v, user, key, source, confirm=False)
     entry = ssh.load()[v["id"]]
     deadline = time.monotonic() + 120  # sshd may still be starting
@@ -1046,7 +1066,50 @@ def vm_login(app: App, vm_ref, user, key, source):
             if time.monotonic() >= deadline:
                 raise ApiError(f"DNAT and ACL are set, but {entry['host']} port 22 doesn't answer. Is sshd running? The console on the mdx portal may help.")
             time.sleep(ssh.POLL_INTERVAL)
-    _connect(app, v, entry)
+    return entry, ssh.command(v["id"], entry)
+
+
+def _run_init(app: App, v: dict[str, Any], path: Path, script: bytes) -> None:
+    if v["owner"] != "me":
+        raise SafetyRefused(f"VM '{v['name']}' is not yours (owner: {v['owner']}). mdx only runs scripts on your own VMs.", {"owner": v["owner"]})
+    _, command = _reach(app, v)
+    ui.echo(ui._style(f"→ Running {path} on {v['name']}", "green", True))
+    ui.echo("  Ctrl-C stops watching, not the script.")
+    ui.echo()
+    base = dict(user=app.settings.user, profile=app.settings.profile, project=app.settings.project, command="vm init",
+                vm_id=v["id"], vm_name=v["name"], owner=v["owner"], script=str(path))
+    try:
+        initvm.run(command, script, v["name"])
+    except KeyboardInterrupt:
+        audit.record(**base, result="detached", exit_code=130)
+        ui.echo(f"\nStopped watching. If the script had started, it keeps running. Its log on the VM:  {initvm.REMOTE_LOG}")
+        raise click.exceptions.Exit(130)
+    except MdxError as e:
+        audit.record(**base, result="error", exit_code=e.exit_code)
+        raise
+    audit.record(**base, result="ok", exit_code=0)
+
+
+@vm.command("init")
+@click.argument("vm_ref", metavar="VM")
+@click.option("--script", "script_file", metavar="FILE", help="Script to run. Default: ~/.mdxcli/init.sh")
+@pass_app
+def vm_init(app: App, vm_ref, script_file):
+    """Run your setup script on one of your VMs. Starts it and sets up SSH if needed."""
+    if not ui.is_interactive():
+        raise NeedsHuman("mdx vm init must be run by a human at a terminal.")
+    v = app.resolve(vm_ref)
+    path = Path(script_file).expanduser() if script_file else initvm.default_path()
+    out = {"action": "init", "id": v["id"], "name": v["name"], "script": str(path), "changed": False}
+    if v["owner"] == "me" and not script_file and not path.exists():
+        initvm.write_template()
+        ui.echo(initvm.TEMPLATE)
+        ui.echo(ui._style(f"You had no init script, so this one was written to {path}.", "yellow"))
+        if not click.confirm("Run it as it is? (N: edit it first)", default=False, err=True):
+            emit(out, app.output, pretty.vm_init)
+            return
+    _run_init(app, v, path, initvm.read(path))
+    emit({**out, "changed": True}, app.output, pretty.vm_init)
 
 
 def _ssh_command(app: App, name: str) -> str:

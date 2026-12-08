@@ -612,6 +612,7 @@ def test_deploy_still_works_but_is_hidden(fake, run, tmp_path):
 # ---- ssh ------------------------------------------------------------------------------
 
 import subprocess  # noqa: E402
+import time  # noqa: E402
 
 from mdxcli import ssh  # noqa: E402
 
@@ -956,3 +957,107 @@ def test_waiting_for_the_private_ip_tells_whether_the_os_is_up(fake):
     assert ssh.wait_private_ip(MdxClient(config.load_settings()), vm_uuid(1), Sp()) == ("10.0.0.1", "Lab network")
     assert notes == ["OS is booting", "OS is up"]
     assert len(fake.calls) - before == 3  # one request per look
+
+
+# ---- init -----------------------------------------------------------------------------
+
+from mdxcli import initvm  # noqa: E402
+from mdxcli.errors import ApiError, MdxError  # noqa: E402
+
+
+@pytest.fixture
+def init_runs(monkeypatch, ssh_calls):
+    runs = []
+    monkeypatch.setattr(initvm, "run", lambda command, script, name: runs.append((command, script, name)))
+    return runs
+
+
+def test_init_writes_a_template_and_does_not_run_it_unasked(fake, run, init_runs):
+    r = run("vm", "init", "shindo-gpu01", input="\n")
+    assert r.exit_code == 0 and out(r)["changed"] is False
+    assert initvm.default_path().read_text() == initvm.TEMPLATE
+    assert init_runs == [] and fake.mutations() == []
+
+
+def test_init_runs_the_script_after_setting_up_ssh(fake, run, init_runs, tmp_path):
+    script = tmp_path / "gpu.sh"
+    script.write_bytes(b"echo hi\r\n")  # edited on Windows
+    r = run("vm", "init", "shindo-gpu01", "--script", str(script), input="\n\n")  # user, key
+    assert r.exit_code == 0 and out(r)["changed"] is True, r.output
+    (command, sent, name), = init_runs
+    assert command[0] == "ssh" and "HostName=198.51.100.1" in command and (sent, name) == (b"echo hi\n", "shindo-gpu01")
+
+
+def test_init_only_for_my_vms_and_humans(fake, run, init_runs, monkeypatch):
+    initvm.write_template()
+    assert run("vm", "init", "tanaka-exp").exit_code == 10
+    monkeypatch.setattr(cli_mod.ui, "is_interactive", lambda: False)
+    assert run("vm", "init", "shindo-gpu01").exit_code == 11
+    assert init_runs == [] and fake.mutations() == []
+
+
+def test_create_offers_the_init_script(fake, run, interactive, ssh_home, monkeypatch):
+    ran = []
+    monkeypatch.setattr(cli_mod, "_run_init", lambda app, v, path, script: ran.append((v["name"], script)))
+    monkeypatch.setattr(cli_mod, "_wait_status", lambda *a, **k: "PowerON")
+    initvm.write_template()
+    assert run("vm", "create", input="a\n\n\n\n\n\n\nn\ny\n").exit_code == 0  # no init
+    assert ran == []
+    fake.vms.pop(vm_uuid(99))
+    r = run("vm", "create", input="b\n\n\n\n\n\n\n\ny\n")
+    assert r.exit_code == 0, r.output
+    assert ran == [("shindo-b", initvm.TEMPLATE.encode())] and out(r)["init_script"]
+
+
+@pytest.fixture
+def vm_shell(monkeypatch, tmp_path):
+    """Runs the part meant for the VM in a local shell, with an empty home directory."""
+    home = tmp_path / "vm"
+    home.mkdir()
+    shown, codes = [], []
+
+    def fake_ssh(args, script):
+        r = subprocess.run(["sh", "-c", args[-1]], input=script, capture_output=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, timeout=20)
+        shown.append(r.stdout.decode())
+        return codes.pop(0) if codes else r.returncode
+
+    monkeypatch.setattr(initvm, "_ssh", fake_ssh)
+    monkeypatch.setattr(initvm, "RETRY_INTERVAL", 0)
+    return home, shown, codes
+
+
+def test_init_on_the_vm(vm_shell):
+    home, shown, codes = vm_shell
+    initvm.run(["ssh", "x"], b"echo one; pwd; umask; echo done >>count", "x")
+    assert "one\n" + str(home) in shown[0] and "0077" not in shown[0]
+    with pytest.raises(MdxError, match="mdx vm init x"):
+        initvm.run(["ssh", "x"], b"set -e; echo two; false; echo never", "x")
+    assert "two" in shown[1] and "never" not in shown[1] and "exit status 1" in shown[1]
+
+    # The connection is lost: the second connection follows the same run instead of repeating it.
+    codes[:] = [255]
+    initvm.run(["ssh", "x"], b"echo done >>count", "x")
+    assert (home / "count").read_text() == "done\ndone\n" and len(shown) == 4
+    codes[:] = [255, 255, 255]
+    with pytest.raises(ApiError):
+        initvm.run(["ssh", "x"], b"true", "x")
+
+
+def test_init_survives_a_lost_connection_and_never_overlaps(vm_shell):
+    home, shown, _ = vm_shell
+    p = subprocess.Popen(["sh", "-c", initvm.REMOTE, "x", "first"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+    p.stdin.write(b"echo started; sleep 2; echo finished")
+    p.stdin.close()
+    log = home / ".mdx-init" / "log"
+    deadline = time.monotonic() + 10
+    while not (log.exists() and "started" in log.read_text() and (home / ".mdx-init" / "id").exists()):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    p.kill()
+    p.wait()
+    initvm.run(["ssh", "x"], b"echo other", "x")
+    assert "earlier run" in shown[0] and "finished" in shown[0] and "other" not in shown[0]
+
+
+def test_init_template_is_valid_bash():
+    subprocess.run(["bash", "-n"], input=initvm.TEMPLATE.encode(), check=True)

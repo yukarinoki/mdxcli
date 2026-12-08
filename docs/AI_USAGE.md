@@ -17,7 +17,7 @@
 5. **`mdx vm stop`（強制的に電源を切る）より `mdx vm shutdown` を使う。** stop を使うのは、利用者が明示的に頼んだときだけ。
 6. 状態を変えるコマンドは、まず **`--dry-run`** で実行して結果を利用者に見せる。実行してよいと言われてから、`--dry-run` を外して `--yes` を付けて実行する。
 7. 終了コード **10（SAFETY_REFUSED）や 11（NEEDS_HUMAN）が返ったら、別の方法で目的を果たそうとしない。** 理由をそのまま利用者に伝えて止まる。
-8. **`mdx vm login` と `mdx vm ssh-configure` は実行しない**（`ssh-configure --dry-run` はよい）。VM をインターネットに公開する操作なので、人に端末で実行してもらう。`~/.mdxcli/ssh.json` と `ssh_config` も書き換えない。
+8. **`mdx vm login`、`mdx vm init`、`mdx vm ssh-configure` は実行しない**（`ssh-configure --dry-run` はよい）。VM をインターネットに公開する操作なので、人に端末で実行してもらう。`~/.mdxcli/ssh.json` と `ssh_config` も書き換えない。`~/.mdxcli/init.sh`（新しい VM で実行されるスクリプト）は、利用者に頼まれたときだけ編集する。
 9. トークン（`credentials.toml` の中身や `MDX_TOKEN`）を表示しない。ログや外部サービスにも送らない。
 
 ## 2. AI が自由に使ってよいコマンド（読み取り専用）

@@ -8,6 +8,7 @@ mdx configure
 mdx vm login shindo-gpu01   # SSH でログイン（必要なら起動し、DNAT と ACL も作る）
 mdx vm alias shindo-gpu01 train   # 自分だけの名前を付ける
 mdx vm create          # 質問に答えて VM を作る
+mdx vm init shindo-gpu01    # 自分の初期設定スクリプト（~/.mdxcli/init.sh）を VM で実行
 mdx project points     # 残りポイントと残り時間
 mdx vm list            # 自分の VM ＋ プロジェクト全体の台数・稼働数
 mdx vm up shindo-gpu01      # 起動
