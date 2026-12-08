@@ -567,8 +567,8 @@ def ssh_home(monkeypatch, tmp_path):
 
 
 def test_create_asks_and_defaults_are_enough(fake, run, interactive, ssh_home):
-    # name, then Enter for: OS, type, cores, disk, key, start; y to confirm
-    r = run("vm", "create", input="test\n\n\n\n\n\n\ny\n", json=False)
+    # name, then Enter for: OS, type, cores, disk, key, start; no SSH; y to confirm
+    r = run("vm", "create", input="test\n\n\n\n\n\n\nn\ny\n", json=False)
     assert r.exit_code == 0, r.output
     assert fake.deployed == {
         "vm_name": "shindo-test", "project": PROJECT, "catalog": "c-24", "template_name": "t-24", "os_type": "Linux",
@@ -591,7 +591,7 @@ def test_create_asks_again_after_a_wrong_answer(fake, run, interactive, ssh_home
 
 
 def test_create_changes_nothing_when_declined_or_dry_run(fake, run, interactive, ssh_home):
-    assert run("vm", "create", input="test\n\n\n\n\n\n\nn\n").exit_code == 0
+    assert run("vm", "create", input="test\n\n\n\n\n\n\ny\nn\n").exit_code == 0
     assert run("vm", "create", "--name", "test", "--dry-run", input="\n\n\n\n\n\n").exit_code == 0
     assert fake.mutations() == []
 
@@ -1010,6 +1010,45 @@ def test_init_only_for_my_vms_and_humans(fake, run, init_runs, monkeypatch):
     monkeypatch.setattr(cli_mod.ui, "is_interactive", lambda: False)
     assert run("vm", "init", "shindo-gpu01").exit_code == 11
     assert init_runs == [] and fake.mutations() == []
+
+
+def _create_then(run, monkeypatch, answers):
+    """Runs create with default settings, then the answers. Returns the result and what was done afterwards."""
+    done = []
+    monkeypatch.setattr(cli_mod, "_wait_status", lambda *a, **k: "PowerON")
+    monkeypatch.setattr(cli_mod, "_reach", lambda app, v: done.append("ssh") or (None, ["ssh", "x"]))
+    monkeypatch.setattr(cli_mod, "_run_init", lambda app, v, command, path, script: done.append(script))
+    return run("vm", "create", input="a\n\n\n\n\n\n" + answers), done
+
+
+@pytest.mark.parametrize("script, answers, expected", [
+    (True, "n\ny\n", []),  # not started: nothing more is asked
+    (True, "y\nn\ny\n", []),  # no SSH: init isn't asked
+    (True, "y\ny\nn\ny\n", ["ssh"]),
+    (True, "y\ny\ny\ny\n", ["ssh", initvm.TEMPLATE.encode()]),
+    (True, "\n\n\ny\n", ["ssh", initvm.TEMPLATE.encode()]),  # the defaults do everything
+    (True, "y\ny\ny\nn\n", []),  # declined at the end
+    (False, "y\ny\ny\n", ["ssh"]),  # no init script yet
+])
+def test_create_asks_for_ssh_then_init(fake, run, interactive, ssh_home, monkeypatch, script, answers, expected):
+    if script:
+        initvm.write_template()
+    r, done = _create_then(run, monkeypatch, answers)
+    assert r.exit_code == 0, r.output
+    assert done == expected
+    assert ("init script?" in r.stderr) == (script and answers.startswith(("y\ny", "\n\n")))
+
+
+def test_create_says_how_to_go_on_when_ssh_setup_fails(fake, run, interactive, ssh_home, monkeypatch):
+    monkeypatch.setattr(cli_mod, "_wait_status", lambda *a, **k: "PowerON")
+
+    def fail(app, v):
+        raise ApiError("no free global IP")
+
+    monkeypatch.setattr(cli_mod, "_reach", fail)
+    r = run("vm", "create", input="a\n\n\n\n\n\ny\ny\ny\n")
+    assert r.exit_code == 5 and "mdx vm ssh-configure shindo-a" in r.stderr
+    assert out(r)["id"] == vm_uuid(99)  # the creation itself is still reported
 
 
 @pytest.fixture

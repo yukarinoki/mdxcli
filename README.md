@@ -4,16 +4,24 @@ mdx I の REST API を操作するコマンドラインツール（`mdx` コマ�
 研究室での共同利用を前提に、他人の VM を誤って操作しない仕組みを備える。
 
 ```
-mdx configure
-mdx vm login shindo-gpu01   # SSH でログイン（必要なら起動し、DNAT と ACL も作る）
-mdx vm alias shindo-gpu01 train   # 自分だけの名前を付ける
-mdx vm create          # 質問に答えて VM を作る
-mdx vm init shindo-gpu01    # 自分の初期設定スクリプト（~/.mdxcli/init.sh）を VM で実行
-mdx project points     # 残りポイントと残り時間
-mdx vm list            # 自分の VM ＋ プロジェクト全体の台数・稼働数
-mdx vm up shindo-gpu01      # 起動
-mdx vm down shindo-gpu01    # 停止して CPU・GPU を解放（ディスクは残る）
+mdx configure                        # 最初に 1 回。トークンとプロジェクトを設定する
+
+mdx vm create                        # 質問に答えて VM を作る
+mdx vm login shindo-gpu01            # SSH でログイン（必要なら起動し、DNAT と ACL も作る）
+mdx vm ssh-configure shindo-gpu01    # SSH の準備だけをして、ssh コマンドを表示
+mdx vm init shindo-gpu01             # 自分の初期設定スクリプト（~/.mdxcli/init.sh）を VM で実行
+mdx vm alias shindo-gpu01 train      # 自分だけの名前を付ける
+
+mdx vm up shindo-gpu01               # 起動
+mdx vm down shindo-gpu01             # 停止して CPU・GPU を解放（ディスクは残る）
+mdx vm destroy shindo-gpu01          # VM をディスクごと削除
+
+mdx vm list                          # 自分の VM とプロジェクト全体の台数（--all で全員の VM）
+mdx project points                   # 残りポイントと残り時間
+mdx project users                    # プロジェクトのメンバー
 ```
+
+ほかのコマンドは `mdx --help` と `mdx vm --help` で見られる。
 
 - 仕様書: [docs/SPEC.md](docs/SPEC.md)
 - AI エージェント向けガイド: [docs/AI_USAGE.md](docs/AI_USAGE.md)
@@ -56,4 +64,4 @@ uv tool install --editable .    # 手元のコードを mdx コマンドとし�
 
 テストは偽の mdx API（`tests/conftest.py`）に対して動く。本物の API には接続しない。
 
-状態: 読み取りと、VM の作成・起動・再起動・停止は本物の API で確認済み。クローンと削除は未確認（SPEC.md §9）。
+状態: 読み取り、VM の作成・起動・再起動・停止・休止、SSH でのログイン、初期設定は本物の mdx で確認済み。質問形式での作成、GPU の VM、クローン、削除などは未確認（[SPEC.md](docs/SPEC.md) §9）。

@@ -857,7 +857,8 @@ def _wait_created(app: App, reg: Registry, name: str, source: str, timeout: int,
 @pass_app
 def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
     """Create a VM. Asks for the settings step by step. It is registered as yours."""
-    summary = login = None
+    summary = login = init = None
+    setup_ssh = False
     if spec_file:
         spec = yaml.safe_load(spec_file) or {}
         if name:
@@ -869,6 +870,10 @@ def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
         taken = {n for v in vms.list_vms(app.client, app.project(), app.registry(), app.settings.owner_prefix) for n in (v["name"], v["alias"]) if n}
         spec, summary, login = create.ask(app.client, app.project(), app.settings.owner_prefix, taken, name)
         wait = True if wait is None else wait
+        if wait and spec["power_on"] and spec["os_type"] == "Linux" and not dry_run:
+            setup_ssh, init = _ask_after_create()
+            if setup_ssh:
+                summary = [*summary, ("Then", "set up SSH (DNAT, ACL)" + (f" and run {init[0].name}" if init else ""))]
         ui.echo()
     else:
         raise UsageError("Not at a terminal, so the settings can't be asked. Pass them with --spec FILE.")
@@ -880,7 +885,43 @@ def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
     if vm_id and login:
         ssh.save(vm_id, name=spec["vm_name"], user=login, identity_file=_private_key_of(spec["shared_key"]))
     emit({"action": "create", "name": spec["vm_name"], "id": vm_id, "status_after": status_after, "changed": True, "dry_run": False,
-          "login_user": login, "response": resp}, app.output, pretty.vm_action)
+          "login_user": login, "setup_ssh": setup_ssh, "init_script": str(init[0]) if init else None, "response": resp}, app.output, pretty.vm_action)
+    if setup_ssh and vm_id:
+        _after_create(app, vm_id, spec["vm_name"], init)
+
+
+def _ask_after_create() -> tuple[bool, tuple[Path, bytes] | None]:
+    """Asked before the VM is created, so that everything afterwards runs unattended."""
+    ui.echo()
+    ui.echo("Set up SSH when it is ready? (uses a global IP of the project and opens port 22 to you)")
+    if not click.confirm("  >", default=True, err=True):
+        return False, None
+    path = initvm.default_path()
+    if not path.exists():
+        return True, None
+    ui.echo()
+    ui.echo(f"Then run your init script? ({path})")
+    # Read it now: a problem should show up before the VM exists.
+    return True, (path, initvm.read(path)) if click.confirm("  >", default=True, err=True) else None
+
+
+def _after_create(app: App, vm_id: str, name: str, init: tuple[Path, bytes] | None) -> None:
+    try:
+        v = app.resolve(vm_id)
+        if v["status"] != "PowerON":  # mdx is about to start it by itself
+            _wait_status(app, v, ("PowerON",), 600, f"Starting {name}", keep=True)
+            v = app.resolve(vm_id)
+        _, command = _reach(app, v)
+    except MdxError:
+        ui.echo(ui._style(f"The VM was created, but SSH is not ready. To continue:  mdx vm ssh-configure {name}", "yellow"))
+        raise
+    if init:
+        _run_init(app, v, command, *init)
+        ui.echo(f"{ui._style('✔', 'green', True)} Init script finished on {name}")
+    else:
+        ui.echo(f"{ui._style('✔', 'green', True)} SSH is ready")
+        ui.echo(f"  Run your setup script:  mdx vm init {name}")
+    ui.echo(f"  Log in:  {ui._style(_ssh_command(app, name), 'cyan', True)}")
 
 
 # The old name, kept so that existing scripts work.

@@ -17,7 +17,7 @@
 5. **`mdx vm stop`（強制的に電源を切る）より `mdx vm shutdown` を使う。** stop を使うのは、利用者が明示的に頼んだときだけ。
 6. 状態を変えるコマンドは、まず **`--dry-run`** で実行して結果を利用者に見せる。実行してよいと言われてから、`--dry-run` を外して `--yes` を付けて実行する。
 7. 終了コード **10（SAFETY_REFUSED）や 11（NEEDS_HUMAN）が返ったら、別の方法で目的を果たそうとしない。** 理由をそのまま利用者に伝えて止まる。
-8. **`mdx vm login`、`mdx vm init`、`mdx vm ssh-configure` は実行しない**（`ssh-configure --dry-run` はよい）。VM をインターネットに公開する操作なので、人に端末で実行してもらう。`~/.mdxcli/ssh.json` と `ssh_config` も書き換えない。`~/.mdxcli/init.sh`（新しい VM で実行されるスクリプト）は、利用者に頼まれたときだけ編集する。
+8. **`mdx vm login`、`mdx vm init`、`mdx vm ssh-configure` は実行しない**（`ssh-configure --dry-run` はよい）。VM をインターネットに公開したり、VM の中でスクリプトを実行したりする操作なので、人に端末で実行してもらう。`~/.mdxcli/ssh.json` と `ssh_config` も書き換えない。`~/.mdxcli/init.sh`（`mdx vm init` が VM で実行するスクリプト）は、利用者に頼まれたときだけ編集する。
 9. トークン（`credentials.toml` の中身や `MDX_TOKEN`）を表示しない。ログや外部サービスにも送らない。
 
 ## 2. AI が自由に使ってよいコマンド（読み取り専用）
@@ -44,7 +44,7 @@
 |---|---|
 | `mdx vm start <vm>`（別名 `up`） | `--dry-run` → 確認 → `--yes --wait` |
 | `mdx vm shutdown <vm>` | 同上 |
-| `mdx vm deallocate <vm>`（別名 `down`） | 同上。計算資源を解放する（ディスクは残る）。稼働中ならシャットダウンも行われる |
+| `mdx vm deallocate <vm>`（別名 `down`） | 同上。計算資源を解放する（ディスクは残る）。稼働中ならシャットダウンも行われる。強制停止になる VM では終了コード 11 になるので、人に頼む |
 | `mdx vm reboot <vm>` | 同上 |
 | `mdx vm stop <vm>` | 利用者が明示的に強制停止を頼んだときだけ。同上 |
 | `mdx vm create --spec f.yaml` | AI からは `--spec` が必須（質問形式は人が端末で使うもの）。spec の中身を見せて確認 → `--yes --wait` |
@@ -55,7 +55,7 @@
 - **必ず `--json` を付ける**（例: `mdx vm list --json`）。付けないと人向けの text で出る。stdout には JSON が 1 つだけ出る。以下の出力例はすべて `--json` を付けたもの。
 - `--json` を付けたとき、エラーは stderr に `{"error": {"code": "...", "message": "...", "details": {...}}}` の形で出る。
 - トークンの自動更新に失敗したときだけ、stderr に `{"token_refresh": {"status": "failed", ...}}` が出る（コマンドが成功していても出る）。成否は終了コードで判断し、stdout の JSON を読むときは `2>&1` で混ぜない。これが出たら、トークンの再発行が必要になりそうだと利用者に伝える。
-- `<vm>` には UUID を使うのが確実。名前で指定して同名の VM が複数あると終了コード 2 になる。
+- `<vm>` には UUID を使うのが確実。名前や別名でも指定できるが、当てはまる VM が複数あると終了コード 2 になる。
 
 ### VM 一覧（`mdx vm list`）
 
@@ -63,7 +63,7 @@
 {
   "summary": {"project_total": 24, "project_running": 9, "mine_total": 3, "mine_running": 1, "by_status": {"PowerON": 9, "PowerOFF": 15}},
   "vms": [
-    {"id": "uuid", "name": "shindo-gpu01", "status": "PowerON", "owner": "me", "owner_source": "prefix", "raw": {}}
+    {"id": "uuid", "name": "shindo-gpu01", "status": "PowerON", "owner": "me", "owner_source": "prefix", "alias": null, "raw": {}}
   ]
 }
 ```

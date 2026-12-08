@@ -6,7 +6,6 @@ awscli と同じように `mdx <対象> <操作> [引数]` の形で使う。
 研究室など、1つの mdx プロジェクトを複数人で使う環境を前提にしている。
 **他人の VM を誤って止めたり消したりしないこと** を最優先に設計する。
 
-- 対象バージョン: v1〜v3（network 系は v4 で別途定める）
 - AI エージェント向けの利用規約・入出力形式は [AI_USAGE.md](AI_USAGE.md) を参照
 
 ---
@@ -30,7 +29,7 @@ awscli と同じように `mdx <対象> <操作> [引数]` の形で使う。
 - Python 3.10 以上。NII の `mdx-rest-client-python` は使わず、薄い HTTP クライアントを自前で実装する。
   - 理由: あのライブラリは API 呼び出しのたびにトークンを更新する、待ち時間に `sleep` で止まる、エラーの扱いが粗い、などの癖があるため。
 - 依存: `click`（CLI）、`httpx`（HTTP）、`pyyaml`（spec ファイル）、`tomli-w`（設定の書き込み）。標準ライブラリで足りる部分は標準ライブラリを使う。
-- 配布: `pip install` で `mdx` コマンドが入るようにする（`pyproject.toml` の `[project.scripts]`）。
+- 配布: GitHub から `uv tool install`（または `pipx install`）で入れる（`pyproject.toml` の `[project.scripts]`）。
 
 ### 1.3 設計の原則
 
@@ -53,7 +52,10 @@ awscli と同じように `mdx <対象> <操作> [引数]` の形で使う。
 | `config.toml` | 0644 | プロファイルごとの設定 |
 | `credentials.toml` | **0600** | プロファイルごとのトークン |
 | `token` | **0600** | トークンだけを書いた平文ファイル（任意）。`default` プロファイルで `credentials.toml` にトークンがないときに使う |
-| `owned.json` | 0644 | 自分の VM の記録（§4） |
+| `owned.json` | 0644 | 自分の VM の記録（§4）と別名 |
+| `ssh.json` | 0600 | VM ごとの SSH の設定と、`mdx` が作った DNAT・ACL の記録（§7.10） |
+| `ssh_config` | 0600 | `ssh.json` から作る SSH の設定。手で書き換えても消える |
+| `init.sh` | 0600 | `mdx vm init` で実行するスクリプト。自由に書き換えてよい（§7.11） |
 | `audit.log` | 0644 | 操作の記録（JSON Lines、§6） |
 | `.lock` | — | 書き込み時の排他ロック用 |
 
@@ -124,10 +126,10 @@ token_saved_at = "2026-12-04T13:00:00+09:00"
 
 ### 3.2 VM の指定方法
 
-`<vm>` には UUID か VM 名を書ける。
+`<vm>` には UUID、VM 名、自分で付けた別名（`mdx vm alias`）を書ける。
 
 - UUID の形なら UUID として扱う。
-- そうでなければ、対象プロジェクトの VM 一覧から名前が完全一致するものを探す。
+- そうでなければ、対象プロジェクトの VM 一覧から名前か別名が完全一致するものを探す。
   - 0 件: 終了コード 4（見つからない）。
   - 2 件以上: 終了コード 2。候補の UUID を一覧にしてエラーで返す（**曖昧なときに勝手に 1 台を選ばない**）。
 
@@ -199,7 +201,7 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
 3. VM 名が `owner_prefix` で始まる → `me`（`owner_source: "prefix"`）
 4. どれにも当てはまらない → `unknown`
 
-（将来: 操作履歴 API に実行者が入っていることが確認できたら、4 の前に「履歴の作成者が自分」の判定を追加する）
+操作履歴には実行者が入っているが、作成の記録が残っていない VM もあるので、判定には使わない。
 
 ### 4.2 `owned.json`
 
@@ -213,7 +215,9 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
       },
       "excluded": {
         "<vm_uuid>": {"name": "shindo-shared", "added_at": "..."}
-      }
+      },
+      "aliases": {"train": "<vm_uuid>"},
+      "pending": {}
     }
   }
 }
@@ -233,7 +237,7 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
 | レベル | 対象のコマンド | 自分の VM（`me`） | それ以外（`unknown` / `excluded`） |
 |---|---|---|---|
 | R（読み取り） | list, describe, history, catalog, project, auth status | 実行する | 実行する |
-| W（変更） | start, shutdown, stop, reboot | 確認してから実行。`--yes` で確認を省略 | **拒否**（終了コード 10）。§5.3 の手順でだけ実行できる |
+| W（変更） | start, shutdown, stop, deallocate, reboot | 確認してから実行。`--yes` で確認を省略 | **拒否**（終了コード 10）。§5.3 の手順でだけ実行できる |
 | C（作成） | create, clone | 確認してから実行。`--yes` で確認を省略 | —（新しい VM は自動で `me` として登録する） |
 | D（削除） | destroy | **VM 名を手で入力する確認が必須**。`--yes` は効かない。端末でなければ終了コード 11 | **拒否**（終了コード 10）。§5.3 の手順でだけ実行できる |
 
@@ -241,7 +245,7 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
 
 - **destroy**: VM の status が停止済み（`PowerOFF` か `Deallocated`）でなければ拒否する（終了コード 10）。先に `mdx vm shutdown` するよう案内する。操作履歴に実行中（`Running`）の処理がある場合も拒否する（停止中でも OVF エクスポートなどが動いていることがあるため）。
 - **stop（強制的に電源を切る）**: 確認画面に、保存していないデータが失われる可能性があること、通常は shutdown を使うべきことを表示する（§5.4）。
-- **start**: 既に `PowerON` なら何もしないで成功（終了コード 0、`"changed": false`）。shutdown や stop で既に停止済み（`PowerOFF` か `Deallocated`）の場合も同じ。
+- **start**: 既に `PowerON` なら何もしないで成功（終了コード 0、`"changed": false`）。shutdown や stop で既に停止済み（`PowerOFF` か `Deallocated`）の場合と、deallocate で既に `Deallocated` の場合も同じ。
 - **同じ VM が複数見つかる**などの曖昧さがあるときは、変更系の操作を行わない（§3.2）。
 
 ### 5.3 他人の VM を操作する手順（W / D レベル）
@@ -357,7 +361,7 @@ $ mdx vm destroy tanaka-exp --i-know-this-is-not-mine
 {"ts":"2026-12-04T13:05:12+09:00","user":"shindo","profile":"default","project":"...","command":"vm shutdown","vm_id":"...","vm_name":"shindo-gpu01","owner":"me","owner_source":"prefix","dry_run":false,"forced_not_mine":false,"reason":null,"result":"ok","exit_code":0,"api_status":202}
 ```
 
-`result` は `ok` / `refused` / `aborted`（確認で No と答えた） / `error` / `dry_run` のいずれか。
+`result` は `ok` / `refused` / `aborted`（確認で No と答えた） / `error` / `dry_run` / `detached`（`vm init` の途中で Ctrl-C を押した）のいずれか。DNAT と ACL の変更も記録する。
 トークンは絶対に記録しない。
 
 `mdx audit list [--since 1d] [--vm <vm>]` で記録を見られる。
@@ -372,7 +376,7 @@ API の列は呼び出す mdx REST API。
 ### 7.1 configure / auth
 
 #### `mdx configure [--profile NAME]`
-対話形式で token / project / user / owner_prefix を設定する。
+対話形式で token / project / user / owner_prefix / ssh_config を設定する。最後に、SSH config に `Include` を足すかを聞く（§7.10）。
 **画面の文言はすべて英語**にする（エラーメッセージなど、CLI のほかの出力も英語で統一する）。
 端末（TTY）からでなければ実行できない（終了コード 11）。スクリプトからは `configure set` を使う。
 
@@ -590,8 +594,10 @@ API: `POST /api/vm/deploy/`
 | ネットワーク | — | セグメントが 1 つなら聞かない |
 | 公開鍵 | `~/.ssh/*.pub` の最初 | 別のファイルも選べる。秘密鍵や公開鍵でないファイルは送らない |
 | 作成後すぐ起動するか | する | |
+| SSH の準備をするか | する | すぐ起動するときだけ聞く（Linux で、完了を待つ場合）。プロジェクトのグローバル IP を 1 つ使うことを質問に書く |
+| `init.sh` を実行するか | する | SSH の準備をすると答え、`init.sh` があるときだけ聞く |
 
-最後に、設定と 1 時間あたりのポイントを枠で見せて確認する。スポット VM、`storage_network: portgroup`、NVLink なしで作る。ほかの設定にしたいときは `--spec` を使う。
+最後に、設定と 1 時間あたりのポイントを枠で見せて確認する。質問はすべて作成前に済ませ、SSH の準備（`vm login` と同じ手順）と `init.sh` の実行は、作成後に続けて行う。途中で失敗しても VM は残り、続け方を案内する。スポット VM、`storage_network: portgroup`、NVLink なしで作る。ほかの設定にしたいときは `--spec` を使う。
 質問形式では作成が終わるまで待つ（`--no-wait` で待たない）。`--spec` のときは `--wait` を付けたときだけ待つ。
 
 端末でないとき（AI やスクリプト）は `--spec` が必須で、なければ終了コード 2。以前の名前 `mdx vm deploy` も使えるが、ヘルプには出さない。
@@ -690,7 +696,7 @@ DNAT と ACL を直接扱うコマンドはまだない。SSH に必要な分は
 自分で書いたシェルスクリプト（既定は `~/.mdxcli/init.sh`）を、SSH 越しに VM で実行する。**SSH でつながることが前提。** つながらなければ、起動も DNAT・ACL の変更もせず、`mdx vm ssh-configure <vm>` を勧めて終わる（終了コード 1）。
 
 - `init.sh` がなければひな形を書いて中身を見せ、そのまま実行するか聞く（既定は実行しない）。
-- `mdx vm create` からは実行しない。作成後に `ssh-configure` と `init` を案内するだけ。
+- `mdx vm create` の質問で頼んだときは、作成、起動、SSH の準備に続けて実行する（§7.5）。
 - ログインユーザーの権限で `bash` で実行する。mdx の Ubuntu テンプレートでは `sudo` にパスワードは要らない。質問には答えられない（標準入力は空）。
 - 出力は stderr に流し、VM の `~/.mdx-init/log` にも残す（最後の 1 回分）。スクリプトも `~/.mdx-init/script` に残る。
 - **接続が切れても、Ctrl-C を押しても、スクリプトは VM で動き続ける。** 切れたときは 3 回までつなぐ。実行ごとの ID で見分けるので、二重には実行しない。前の実行がまだ動いていれば、新しく始めずにそちらの出力を見せる。
@@ -713,6 +719,8 @@ src/mdxcli/
   ownership.py       # owned.json と所有者の判定
   safety.py          # 安全レベルの判定、確認プロンプト、TTY の確認
   audit.py           # 監査ログ
+  vms.py             # VM の一覧と検索、状態が変わるのを待つ処理
+  ui.py              # 枠、入力、待っている間の表示（stderr）
   output.py          # json / table の整形
   pretty.py          # text（人向け）の表示
   ssh.py             # SSH の設定、DNAT、ACL
@@ -723,7 +731,7 @@ tests/
 ```
 
 - 安全チェック（`safety.py`）は、**API を呼ぶ処理の直前で必ず通る**構造にする。コマンドごとにチェックを書くのではなく、変更系の操作は 1 つの関数（例: `guarded_action(level, vm, action_fn)`）を経由させ、そこで所有者の判定 → 安全チェック → 確認 → 監査ログ → 実行の順に処理する。
-- テストでは HTTP をモックする（`respx` など）。特に「他人の VM は拒否される」「TTY でなければ 11 になる」「`--yes` が他人の VM と destroy に効かない」を必ずテストする。
+- テストでは HTTP をモックする（`httpx.MockTransport`）。特に「他人の VM は拒否される」「TTY でなければ 11 になる」「`--yes` が他人の VM と destroy に効かない」を必ずテストする。
 
 ## 9. 本物の API での確認状況（2026-12-08）
 
@@ -733,15 +741,15 @@ tests/
 - [x] create（`--spec`。当時の名前は deploy）/ start / reboot / shutdown / stop（CPU 3 パックの VM で確認。作成は約 1 分）
 - [x] 起動直後は `ipv4_address` に、アドレスではなく「割り当たるまで5分程度かかります」という文が入る
 - [x] ユーザー一覧とポイントの取得
+- [x] deallocate（稼働中の VM で十数秒）
+- [x] `vm login`（DNAT の作成と更新を含む。DNAT の反映は約 2 分半）と `vm init`
+- [x] DNAT と ACL の削除（API を直接呼んで確認）
 - [x] VM 一覧の各要素に `status` が含まれる
 - [x] 操作履歴に実行者（`user_name`）が含まれる。ただし作成の記録が残っていない VM もある
 
 未確認:
 
 - [ ] 質問形式の create（偽の API でのテストのみ）と、GPU の VM の作成
-- [ ] `vm login` と `vm ssh-configure`（DNAT と ACL の削除は確認済み。作成と変更は偽の API でのテストのみ）
-- [ ] `vm init`（VM 側の処理は手元のシェルでテスト済み。本物の VM では未確認）
-- [ ] deallocate（偽の API でのテストのみ）
+- [ ] ACL の作成と、`ssh-configure --remove` や destroy に伴う DNAT・ACL の片付け（偽の API でのテストのみ）
 - [ ] clone と destroy の実行（偽の API でのテスト、または dry-run のみ）
 - [ ] トークンの更新を何回も続けられるか（更新できる期間に上限があるか）
-- [ ] 操作履歴の「デプロイ」の実行者を、所有者の自動判定に使うか

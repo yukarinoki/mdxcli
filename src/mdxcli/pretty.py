@@ -351,7 +351,7 @@ def vm_action(d: Data) -> None:
                 click.echo(dim(f"  Check the status:  mdx vm describe {d['name']}"))
         if d.get("status_after") == "PowerOFF" and d["action"] in ("shutdown", "stop"):
             click.echo(dim(f"  It still holds its CPUs and GPUs. To release them now:  mdx vm deallocate {d['name']}"))
-        if d.get("login_user"):
+        if d.get("login_user") and not d.get("setup_ssh"):
             click.echo(dim(f"  Log in:  mdx vm login {d['name']}"))
             click.echo(dim(f"  Run your setup script:  mdx vm ssh-configure {d['name']} && mdx vm init {d['name']}"))
     elif d.get("status_after"):
