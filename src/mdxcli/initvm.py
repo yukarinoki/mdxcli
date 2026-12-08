@@ -22,7 +22,7 @@ RETRY_INTERVAL = 10.0
 
 TEMPLATE = """\
 #!/usr/bin/env bash
-# Setup of a new mdx VM. Edit this freely; it is run on the VM by `mdx vm create` and `mdx vm init`.
+# Setup of a new mdx VM. Edit this freely; it is run on the VM by `mdx vm init`.
 # - Runs as the login user. Use sudo where needed.
 # - Nobody can answer questions, so pass -y and the like.
 # - It may be run again after a failure, so write steps that can be repeated.
@@ -110,5 +110,6 @@ def run(command: list[str], script: bytes, name: str) -> None:
         raise MdxError(f"The init script failed on '{name}'. The VM itself is fine. The log is in {REMOTE_LOG} on the VM. "
                        f"After fixing the script, run:  mdx vm init {name}")
     if code == 255:
-        raise ApiError(f"Can't keep an SSH connection to '{name}'. If the script had started, it keeps running ({REMOTE_LOG} on the VM).")
+        raise ApiError(f"Can't keep an SSH connection to '{name}'. If the script had started, it keeps running ({REMOTE_LOG} on the VM). "
+                       f"If it never connected, check the user and key:  mdx vm ssh-configure {name} --user USER --key FILE")
     raise MdxError(f"Could not start the init script on '{name}' (exit code {code}). If the VM wants a new password first, log in once:  mdx vm login {name}")

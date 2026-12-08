@@ -353,8 +353,7 @@ def vm_action(d: Data) -> None:
             click.echo(dim(f"  It still holds its CPUs and GPUs. To release them now:  mdx vm deallocate {d['name']}"))
         if d.get("login_user"):
             click.echo(dim(f"  Log in:  mdx vm login {d['name']}"))
-            if not d.get("init_script"):
-                click.echo(dim(f"  Set up:  mdx vm init {d['name']}"))
+            click.echo(dim(f"  Run your setup script:  mdx vm ssh-configure {d['name']} && mdx vm init {d['name']}"))
     elif d.get("status_after"):
         click.echo(f"{name} is already {_status(d['status_after'])[1].lower()}. Nothing to do.")
     elif d["dry_run"]:

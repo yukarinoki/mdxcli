@@ -973,16 +973,32 @@ def init_runs(monkeypatch, ssh_calls):
 
 
 def test_init_writes_a_template_and_does_not_run_it_unasked(fake, run, init_runs):
+    run("vm", "ssh-configure", "shindo-gpu01", input="\n\ny\nn\n")
+    before = fake.mutations()
     r = run("vm", "init", "shindo-gpu01", input="\n")
     assert r.exit_code == 0 and out(r)["changed"] is False
     assert initvm.default_path().read_text() == initvm.TEMPLATE
-    assert init_runs == [] and fake.mutations() == []
+    assert init_runs == [] and fake.mutations() == before
 
 
-def test_init_runs_the_script_after_setting_up_ssh(fake, run, init_runs, tmp_path):
+def test_init_recommends_ssh_configure_instead_of_changing_anything(fake, run, init_runs, ssh_calls):
+    initvm.write_template()
+    for name in ("shindo-gpu01", "shindo-old"):  # running without DNAT, and stopped
+        r = run("vm", "init", name)
+        assert r.exit_code == 1 and f"mdx vm ssh-configure {name}" in r.exception.message
+    assert fake.mutations() == []
+    run("vm", "ssh-configure", "shindo-gpu01", input="\n\ny\nn\n")
+    before = fake.mutations()
+    ssh_calls[1].clear()  # set up, but doesn't answer any more
+    assert "ssh-configure" in run("vm", "init", "shindo-gpu01").exception.message
+    assert init_runs == [] and fake.mutations() == before
+
+
+def test_init_runs_the_script_once_ssh_works(fake, run, init_runs, tmp_path):
     script = tmp_path / "gpu.sh"
     script.write_bytes(b"echo hi\r\n")  # edited on Windows
-    r = run("vm", "init", "shindo-gpu01", "--script", str(script), input="\n\n")  # user, key
+    run("vm", "ssh-configure", "shindo-gpu01", input="\n\ny\nn\n")  # user, key, confirm, no Include
+    r = run("vm", "init", "shindo-gpu01", "--script", str(script))
     assert r.exit_code == 0 and out(r)["changed"] is True, r.output
     (command, sent, name), = init_runs
     assert command[0] == "ssh" and "HostName=198.51.100.1" in command and (sent, name) == (b"echo hi\n", "shindo-gpu01")
@@ -994,19 +1010,6 @@ def test_init_only_for_my_vms_and_humans(fake, run, init_runs, monkeypatch):
     monkeypatch.setattr(cli_mod.ui, "is_interactive", lambda: False)
     assert run("vm", "init", "shindo-gpu01").exit_code == 11
     assert init_runs == [] and fake.mutations() == []
-
-
-def test_create_offers_the_init_script(fake, run, interactive, ssh_home, monkeypatch):
-    ran = []
-    monkeypatch.setattr(cli_mod, "_run_init", lambda app, v, path, script: ran.append((v["name"], script)))
-    monkeypatch.setattr(cli_mod, "_wait_status", lambda *a, **k: "PowerON")
-    initvm.write_template()
-    assert run("vm", "create", input="a\n\n\n\n\n\n\nn\ny\n").exit_code == 0  # no init
-    assert ran == []
-    fake.vms.pop(vm_uuid(99))
-    r = run("vm", "create", input="b\n\n\n\n\n\n\n\ny\n")
-    assert r.exit_code == 0, r.output
-    assert ran == [("shindo-b", initvm.TEMPLATE.encode())] and out(r)["init_script"]
 
 
 @pytest.fixture

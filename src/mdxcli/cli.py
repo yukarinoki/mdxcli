@@ -857,7 +857,7 @@ def _wait_created(app: App, reg: Registry, name: str, source: str, timeout: int,
 @pass_app
 def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
     """Create a VM. Asks for the settings step by step. It is registered as yours."""
-    summary = login = init = None
+    summary = login = None
     if spec_file:
         spec = yaml.safe_load(spec_file) or {}
         if name:
@@ -870,10 +870,6 @@ def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
         spec, summary, login = create.ask(app.client, app.project(), app.settings.owner_prefix, taken, name)
         wait = True if wait is None else wait
         ui.echo()
-        path = initvm.default_path()
-        if wait and spec["power_on"] and spec["os_type"] == "Linux" and not dry_run and path.exists() and click.confirm(f"Run your init script ({path}) when it is ready?", default=True, err=True):
-            init = path, initvm.read(path)  # read now: a problem should show up before the VM exists
-            summary = [*summary, ("Init", str(path))]
     else:
         raise UsageError("Not at a terminal, so the settings can't be asked. Pass them with --spec FILE.")
     if not _confirm_create(app, "Create VM", spec, dry_run, yes, "vm create", summary):
@@ -884,14 +880,7 @@ def vm_create(app: App, spec_file, name, dry_run, yes, wait, timeout):
     if vm_id and login:
         ssh.save(vm_id, name=spec["vm_name"], user=login, identity_file=_private_key_of(spec["shared_key"]))
     emit({"action": "create", "name": spec["vm_name"], "id": vm_id, "status_after": status_after, "changed": True, "dry_run": False,
-          "login_user": login, "init_script": str(init[0]) if init else None, "response": resp}, app.output, pretty.vm_action)
-    if init and vm_id:
-        v = app.resolve(vm_id)
-        if v["status"] != "PowerON":  # mdx is about to start it by itself
-            _wait_status(app, v, ("PowerON",), 600, f"Starting {v['name']}", keep=True)
-            v = app.resolve(vm_id)
-        _run_init(app, v, *init)
-        ui.echo(f"{ui._style('✔', 'green', True)} Init script finished on {v['name']}")
+          "login_user": login, "response": resp}, app.output, pretty.vm_action)
 
 
 # The old name, kept so that existing scripts work.
@@ -1044,13 +1033,17 @@ def vm_login(app: App, vm_ref, user, key, source):
 
 
 def _reach(app: App, v: dict[str, Any], user: str | None = None, key: str | None = None,
-           source: str | None = None) -> tuple[dict[str, Any] | None, list[str]]:
-    """Make the VM answer on SSH. Returns our settings (None if the user's own SSH config is used) and the ssh command."""
+           source: str | None = None, setup: bool = True) -> tuple[dict[str, Any] | None, list[str]]:
+    """Make the VM answer on SSH. Returns our settings (None if the user's own SSH config is used) and the ssh command.
+
+    Without setup, nothing is started or changed: a VM that doesn't answer is an error.
+    """
     entry = ssh.load().get(v["id"], {})
     if entry.get("host") and not (user or key or source):
         if ssh.reachable(entry["host"]):
             return entry, ssh.command(v["id"], entry)
-        ui.echo(ui._style(f"{entry['host']} doesn't answer. Checking the VM.", "yellow"))
+        if setup:
+            ui.echo(ui._style(f"{entry['host']} doesn't answer. Checking the VM.", "yellow"))
     elif not entry.get("host"):
         path = Path(app.settings.ssh_config).expanduser()
         own = ssh.existing_host(v["name"], path)
@@ -1058,6 +1051,9 @@ def _reach(app: App, v: dict[str, Any], user: str | None = None, key: str | None
         if own and (own.get("proxyjump") or own.get("proxycommand") or ssh.reachable(own["hostname"], int(own.get("port", 22)))):
             ui.echo(f"Using '{ssh.alias(v['name'])}' in {app.settings.ssh_config}.")
             return None, ["ssh", "-F", str(path), ssh.alias(v["name"])]
+    if not setup:
+        raise MdxError(f"Can't reach '{v['name']}' by SSH (VM status: {v['status']}). Nothing was changed. "
+                       f"Set up SSH first, then try again:  mdx vm ssh-configure {v['name']}", {"status": v["status"]})
     _ssh_prepare(app, v, user, key, source, confirm=False)
     entry = ssh.load()[v["id"]]
     deadline = time.monotonic() + 120  # sshd may still be starting
@@ -1069,10 +1065,7 @@ def _reach(app: App, v: dict[str, Any], user: str | None = None, key: str | None
     return entry, ssh.command(v["id"], entry)
 
 
-def _run_init(app: App, v: dict[str, Any], path: Path, script: bytes) -> None:
-    if v["owner"] != "me":
-        raise SafetyRefused(f"VM '{v['name']}' is not yours (owner: {v['owner']}). mdx only runs scripts on your own VMs.", {"owner": v["owner"]})
-    _, command = _reach(app, v)
+def _run_init(app: App, v: dict[str, Any], command: list[str], path: Path, script: bytes) -> None:
     ui.echo(ui._style(f"→ Running {path} on {v['name']}", "green", True))
     ui.echo("  Ctrl-C stops watching, not the script.")
     ui.echo()
@@ -1095,20 +1088,23 @@ def _run_init(app: App, v: dict[str, Any], path: Path, script: bytes) -> None:
 @click.option("--script", "script_file", metavar="FILE", help="Script to run. Default: ~/.mdxcli/init.sh")
 @pass_app
 def vm_init(app: App, vm_ref, script_file):
-    """Run your setup script on one of your VMs. Starts it and sets up SSH if needed."""
+    """Run your setup script on one of your VMs. SSH must already work (see ssh-configure)."""
     if not ui.is_interactive():
         raise NeedsHuman("mdx vm init must be run by a human at a terminal.")
     v = app.resolve(vm_ref)
+    if v["owner"] != "me":
+        raise SafetyRefused(f"VM '{v['name']}' is not yours (owner: {v['owner']}). mdx only runs scripts on your own VMs.", {"owner": v["owner"]})
+    _, command = _reach(app, v, setup=False)
     path = Path(script_file).expanduser() if script_file else initvm.default_path()
     out = {"action": "init", "id": v["id"], "name": v["name"], "script": str(path), "changed": False}
-    if v["owner"] == "me" and not script_file and not path.exists():
+    if not script_file and not path.exists():
         initvm.write_template()
         ui.echo(initvm.TEMPLATE)
         ui.echo(ui._style(f"You had no init script, so this one was written to {path}.", "yellow"))
         if not click.confirm("Run it as it is? (N: edit it first)", default=False, err=True):
             emit(out, app.output, pretty.vm_init)
             return
-    _run_init(app, v, path, initvm.read(path))
+    _run_init(app, v, command, path, initvm.read(path))
     emit({**out, "changed": True}, app.output, pretty.vm_init)
 
 
