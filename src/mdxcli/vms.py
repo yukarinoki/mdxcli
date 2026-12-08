@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections import Counter
 from typing import Any, Callable
 
+from . import config
 from .client import MdxClient
 from .errors import MdxError, NotFoundError, UsageError, WaitTimeout
 from .ownership import Registry
@@ -28,12 +30,34 @@ def annotate(vm: dict[str, Any], registry: Registry, prefix: str) -> dict[str, A
             "alias": registry.alias_of(vm["id"]), "raw": vm["raw"]}
 
 
+def _names_path():
+    return config.mdx_home() / "vm_names.json"
+
+
+def read_names(project: str | None) -> dict[str, Any] | None:
+    """The VMs seen last time, for Tab completion only: {at, vms: [{id, name}]}."""
+    try:
+        return json.loads(_names_path().read_text())[project]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_names(project: str, vms: list[dict[str, Any]]) -> None:
+    """Only the last project is kept. Losing this file does no harm, so errors are ignored."""
+    doc = {project: {"at": time.time(), "vms": [{"id": v["id"], "name": v["name"]} for v in vms]}}
+    try:
+        config.atomic_write(_names_path(), json.dumps(doc, ensure_ascii=False).encode(), mode=0o600)
+    except OSError:
+        pass
+
+
 def list_vms(client: MdxClient, project: str, registry: Registry, prefix: str) -> list[dict[str, Any]]:
     vms = [normalize(v) for v in client.vm_list(project)]
     # If the list endpoint doesn't carry a status, fetch it per VM.
     for vm in vms:
         if vm["status"] is None and vm["id"]:
             vm["status"] = normalize(client.vm_get(vm["id"]))["status"]
+    _save_names(project, vms)
     registry.resolve_pending(vms)
     return [annotate(v, registry, prefix) for v in vms]
 

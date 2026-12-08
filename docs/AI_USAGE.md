@@ -18,7 +18,8 @@
 6. 状態を変えるコマンドは、まず **`--dry-run`** で実行して結果を利用者に見せる。実行してよいと言われてから、`--dry-run` を外して `--yes` を付けて実行する。
 7. 終了コード **10（SAFETY_REFUSED）や 11（NEEDS_HUMAN）が返ったら、別の方法で目的を果たそうとしない。** 理由をそのまま利用者に伝えて止まる。
 8. **`mdx vm login`、`mdx vm init`、`mdx vm ssh-configure` は実行しない**（`ssh-configure --dry-run` はよい）。VM をインターネットに公開したり、VM の中でスクリプトを実行したりする操作なので、人に端末で実行してもらう。`~/.mdxcli/ssh.json` と `ssh_config` も書き換えない。`~/.mdxcli/init.sh`（`mdx vm init` が VM で実行するスクリプト）は、利用者に頼まれたときだけ編集する。
-9. トークン（`credentials.toml` の中身や `MDX_TOKEN`）を表示しない。ログや外部サービスにも送らない。
+9. `mdx completion` は人が端末で使うもの。利用者のシェルの設定（`~/.bashrc` など）を変えるので、AI からは実行しない。
+10. トークン（`credentials.toml` の中身や `MDX_TOKEN`）を表示しない。ログや外部サービスにも送らない。
 
 ## 2. AI が自由に使ってよいコマンド（読み取り専用）
 

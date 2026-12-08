@@ -20,7 +20,7 @@ from typing import Any
 import click
 import yaml
 
-from . import audit, config, create, initvm, points, pretty, ssh, ui, vms
+from . import audit, completion, config, create, initvm, points, pretty, ssh, ui, vms
 from .client import OFF_STATUSES, VM_STATUSES, MdxClient
 from .errors import ApiError, MdxError, NeedsHuman, NotFoundError, SafetyRefused, UsageError, WaitTimeout
 from .output import emit, emit_error
@@ -280,6 +280,7 @@ def configure(ctx, app: App, token_only, open_browser):
     config.write_config(s.profile, {**conf, "ssh_config": path})
     _offer_include(path)
     ui.echo("  Try: mdx vm list")
+    ui.echo("  Tab completion: mdx completion")
 
 
 def _offer_include(path: str) -> bool:
@@ -485,7 +486,7 @@ def audit_group():
 
 @audit_group.command("list")
 @click.option("--since", help="e.g. 30m, 12h, 7d")
-@click.option("--vm", help="VM UUID or name.")
+@click.option("--vm", shell_complete=completion.all_vms, help="VM UUID or name.")
 @click.option("--limit", type=int, help="Show only the last N entries.")
 @pass_app
 def audit_list(app: App, since, vm, limit):
@@ -555,7 +556,7 @@ def vm_list(app: App, show_all, status, name_prefix):
 
 
 @vm.command("describe")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.all_vms)
 @pass_app
 def vm_describe(app: App, vm_ref):
     """Details of one VM (name or UUID)."""
@@ -594,7 +595,7 @@ def _people(app: App, vm_id: str) -> dict[str, Any]:
 
 
 @vm.command("history")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.all_vms)
 @click.option("--limit", type=int, default=20, show_default=True)
 @pass_app
 def vm_history(app: App, vm_ref, limit):
@@ -605,7 +606,7 @@ def vm_history(app: App, vm_ref, limit):
 
 
 @vm.command("adopt")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.all_vms)
 @pass_app
 def vm_adopt(app: App, vm_ref):
     """Register an existing VM as yours (terminal only)."""
@@ -622,7 +623,7 @@ def vm_adopt(app: App, vm_ref):
 
 
 @vm.command("disown")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @pass_app
 def vm_disown(app: App, vm_ref):
     """Stop treating a VM as yours (also overrides the name prefix)."""
@@ -634,7 +635,7 @@ def vm_disown(app: App, vm_ref):
 
 
 @vm.command("alias")
-@click.argument("vm_ref", metavar="[VM]", required=False)
+@click.argument("vm_ref", metavar="[VM]", required=False, shell_complete=completion.my_vms)
 @click.argument("name", metavar="[NAME]", required=False)
 @click.option("--remove", is_flag=True, help="Remove the alias of VM.")
 @pass_app
@@ -726,7 +727,7 @@ def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, tim
 
 
 @vm.command("start")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @click.option("--service-level", type=click.Choice(["spot", "guarantee"]), default="spot", show_default=True)
 @_mutating_options
 @pass_app
@@ -736,7 +737,7 @@ def vm_start(app: App, vm_ref, service_level, **kw):
 
 
 @vm.command("shutdown")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @_mutating_options
 @pass_app
 def vm_shutdown(app: App, vm_ref, **kw):
@@ -745,7 +746,7 @@ def vm_shutdown(app: App, vm_ref, **kw):
 
 
 @vm.command("stop")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @_mutating_options
 @pass_app
 def vm_stop(app: App, vm_ref, **kw):
@@ -754,7 +755,7 @@ def vm_stop(app: App, vm_ref, **kw):
 
 
 @vm.command("deallocate")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @_mutating_options
 @pass_app
 def vm_deallocate(app: App, vm_ref, **kw):
@@ -773,12 +774,39 @@ _add_alias("down", vm_deallocate, "Same as `deallocate`: shut down and release t
 
 
 @vm.command("reboot")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @_mutating_options
 @pass_app
 def vm_reboot(app: App, vm_ref, **kw):
     """Reboot a VM."""
     _power(app, "reboot", vm_ref, **kw)
+
+
+@cli.command("completion")
+@click.argument("shell", type=click.Choice(completion.SHELLS), required=False)
+@click.option("--print", "print_only", is_flag=True, help="Print the completion script instead of installing it.")
+def completion_cmd(shell, print_only):
+    """Set up Tab completion for your shell (bash, zsh or fish). Asks before changing anything."""
+    shell = shell or completion.detect_shell()
+    script = completion.script(cli, shell)
+    if print_only:
+        click.echo(script)
+        return
+    if not ui.is_interactive():
+        raise NeedsHuman("mdx completion must be run by a human at a terminal. To only see the script, add --print.")
+    path, rc = completion.script_path(shell), completion.rc_path(shell)
+    if not completion.has_line(shell):
+        ui.echo(f"This line will be added at the end of {rc} (the rest is not changed):")
+        ui.echo(f"  {completion.rc_line(shell)}")
+    else:
+        ui.echo(f"This file will be written: {path}")
+    if not click.confirm("Continue?", default=True, err=True):
+        ui.echo("Nothing was changed.")
+        return
+    config.atomic_write(path, (script + "\n").encode())
+    if not completion.has_line(shell):
+        completion.add_line(shell)
+    ui.echo(ui._style("✔ Tab completion is set up. Open a new terminal to use it.", "green"))
 
 
 # ---------------------------------------------------------------------------
@@ -931,7 +959,7 @@ vm.add_command(_deploy, "deploy")
 
 
 @vm.command("clone")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.all_vms)
 @click.option("--name", required=True, help="Name of the new VM.")
 @click.option("--spec", "spec_file", type=click.File("r"), help="Extra clone parameters (YAML).")
 @click.option("--service-level", type=click.Choice(["spot", "guarantee"]))
@@ -1051,7 +1079,7 @@ def _ssh_prepare(app: App, v: dict[str, Any], user: str | None, key: str | None,
 def _ssh_options(f):
     for option in (
         click.option("--from", "source", metavar="ADDRESS", help="Who may connect, e.g. 203.0.113.5 or 203.0.113.0/24. Default: this machine's public IP."),
-        click.option("--key", metavar="FILE", help="Private key for login."),
+        click.option("--key", type=click.Path(), metavar="FILE", help="Private key for login."),
         click.option("--user", help="Login user of the VM."),
     ):
         f = option(f)
@@ -1059,7 +1087,7 @@ def _ssh_options(f):
 
 
 @vm.command("login")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @_ssh_options
 @pass_app
 def vm_login(app: App, vm_ref, user, key, source):
@@ -1125,8 +1153,8 @@ def _run_init(app: App, v: dict[str, Any], command: list[str], path: Path, scrip
 
 
 @vm.command("init")
-@click.argument("vm_ref", metavar="VM")
-@click.option("--script", "script_file", metavar="FILE", help="Script to run. Default: ~/.mdxcli/init.sh")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
+@click.option("--script", "script_file", type=click.Path(), metavar="FILE", help="Script to run. Default: ~/.mdxcli/init.sh")
 @pass_app
 def vm_init(app: App, vm_ref, script_file):
     """Run your setup script on one of your VMs. SSH must already work (see ssh-configure)."""
@@ -1169,7 +1197,7 @@ def _connect(app: App, v: dict[str, Any], entry: dict[str, Any]) -> None:
 
 
 @vm.command("ssh-configure")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @_ssh_options
 @click.option("--remove", is_flag=True, help="Undo: remove the DNAT, ACL rules and SSH settings that mdx made for this VM.")
 @click.option("--dry-run", is_flag=True, help="Show what would change.")
@@ -1226,7 +1254,7 @@ def _ssh_remove(app: App, v: dict[str, Any], dry_run: bool) -> None:
 
 
 @vm.command("destroy")
-@click.argument("vm_ref", metavar="VM")
+@click.argument("vm_ref", metavar="VM", shell_complete=completion.my_vms)
 @click.option("--dry-run", is_flag=True)
 @click.option(NOT_MINE_FLAG, "not_mine", is_flag=True, help="Delete a VM that is not yours (human at a terminal only).")
 @pass_app

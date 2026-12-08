@@ -42,6 +42,12 @@ Then set up your token:
 mdx configure
 ```
 
+To complete commands and VM names with Tab (bash, zsh, fish):
+
+```
+mdx completion
+```
+
 If `mdx` is not found, run `uv tool update-shell` and reopen your terminal.
 
 To upgrade or uninstall:

@@ -1103,3 +1103,66 @@ def test_init_survives_a_lost_connection_and_never_overlaps(vm_shell):
 
 def test_init_template_is_valid_bash():
     subprocess.run(["bash", "-n"], input=initvm.TEMPLATE.encode(), check=True)
+
+
+# ---- completion -----------------------------------------------------------------------
+
+from click.shell_completion import ShellComplete  # noqa: E402
+
+from mdxcli import completion  # noqa: E402
+
+
+def _tab(*args):
+    *before, incomplete = args
+    return [c.value for c in ShellComplete(cli_mod.cli, {}, "mdx", "_MDX_COMPLETE").get_completions(before, incomplete)]
+
+
+def test_tab_offers_my_vms_and_aliases(fake, run):
+    run("vm", "alias", "shindo-gpu01", "train")
+    assert _tab("vm", "down", "") == ["shindo-gpu01", "shindo-old", "train"]
+    assert _tab("vm", "login", "t") == ["train"]  # not tanaka's
+    assert "tanaka-exp" in _tab("vm", "describe", "t")  # reading is fine
+    assert _tab("vm", "log") == ["login"]
+
+
+def test_tab_uses_the_names_seen_last_time(fake, run, monkeypatch):
+    run("vm", "list")
+    before = len(fake.calls)
+    assert "shindo-old" in _tab("vm", "up", "shindo-o") and len(fake.calls) == before
+    monkeypatch.setattr(completion, "MAX_AGE", 0)
+    fake.vms.pop(vm_uuid(2))
+    assert _tab("vm", "up", "shindo-o") == [] and len(fake.calls) > before
+    monkeypatch.setattr(completion.vms, "list_vms", lambda *a: 1 / 0)  # offline: old names
+    assert _tab("vm", "up", "shindo-g") == ["shindo-gpu01"]
+
+
+def test_tab_is_silent_without_settings_and_changes_nothing(fake, tmp_path, capfd):
+    (tmp_path / "token").unlink()
+    assert _tab("vm", "up", "") == []
+    (tmp_path / "config.toml").unlink()
+    assert _tab("vm", "up", "") == []
+    assert fake.mutations() == [] and capfd.readouterr() == ("", "")
+
+
+def test_tab_never_offers_names_the_shell_would_run(fake):
+    for i, name in enumerate(("x$(reboot)", "x;ls", "x y", "-x", "x`id`")):
+        fake.vms[vm_uuid(50 + i)] = {"uuid": vm_uuid(50 + i), "name": name, "status": "PowerON"}
+    assert _tab("vm", "describe", "x") == [] and not any(n.startswith("-x") for n in _tab("vm", "describe", "-"))
+
+
+def test_completion_setup_adds_one_line_once(fake, run, interactive, monkeypatch, tmp_path):
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    rc = tmp_path / "home" / ".bashrc"
+    rc.write_text("alias ll='ls -l'")  # no newline at the end
+    run("completion", input="n\n")
+    assert rc.read_text() == "alias ll='ls -l'"
+    for _ in range(2):
+        assert run("completion", input="\n").exit_code == 0
+    assert rc.read_text() == f"alias ll='ls -l'\n\n{completion.NOTE}\n{completion.rc_line('bash')}\n"
+    subprocess.run(["bash", "-c", f". {rc}; complete -p mdx"], check=True, capture_output=True)
+
+
+def test_completion_needs_a_human_to_change_files(fake, run, tmp_path):
+    assert run("completion", "zsh").exit_code == 11
+    assert "compdef" in run("completion", "zsh", "--print").stdout
+    assert not (tmp_path / "home" / ".zshrc").exists()
