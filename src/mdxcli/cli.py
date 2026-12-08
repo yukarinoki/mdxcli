@@ -21,6 +21,8 @@ from .safety import D, NOT_MINE_FLAG, W, Context, guarded_action
 
 _error_format = "json"
 
+HELP_DESK = "mdx-help@mdx.jp"
+
 VM_COLUMNS = ("id", "name", "status", "owner", "owner_source")
 
 
@@ -148,6 +150,11 @@ def configure(ctx, app: App, token_only, open_browser):
     box.line("     " + portal)
     box.line('2. Click your user name at the top right, then "Token".')
     box.line('3. Press "Show", copy the token and paste it below.')
+    box.line()
+    box.line("No token menu on the portal?")
+    box.line("  The API may not be enabled for your project. Ask the mdx")
+    box.line(f"  help desk ({HELP_DESK}) to enable API access")
+    box.line("  for your project.")
     box.close()
     if ui.hyperlink(portal) != portal:
         ui.echo("   " + ui.hyperlink(portal))

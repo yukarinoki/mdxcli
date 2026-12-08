@@ -364,14 +364,19 @@ API の列は呼び出す mdx REST API。
 ```
 $ mdx configure
 
-┌──────────────────────────────────────────────────────────────┐
-│  mdxcli setup                                                │
-│                                                              │
-│  1. Open the mdx user portal and sign in:                    │
-│       https://oprpl.mdx.jp/                                  │
-│  2. Click "Token" (トークン発行) at the top right.            │
-│  3. Copy the token and paste it below.                       │
-└──────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│  mdxcli setup                                                  │
+│                                                                │
+│  1. Open the mdx user portal and sign in:                      │
+│       https://oprpl.mdx.jp/                                    │
+│  2. Click your user name at the top right, then "Token".       │
+│  3. Press "Show", copy the token and paste it below.           │
+│                                                                │
+│  No token menu on the portal?                                  │
+│    The API may not be enabled for your project. Ask the mdx    │
+│    help desk (mdx-help@mdx.jp) to enable API access            │
+│    for your project.                                           │
+└────────────────────────────────────────────────────────────────┘
 
 Paste your token here (input is hidden): ********
 ✔ Token is valid.
@@ -389,6 +394,7 @@ Default output format (json/table/text) [json]:
   Try: mdx vm list
 ```
 
+- ポータルにトークン発行のメニューが出ない場合に備えて、mdx の問い合わせ窓口にプロジェクトの API 有効化を依頼するよう枠の中で案内する。
 - 枠は罫線文字で描く。端末の文字コードが UTF-8 でない場合は `+`、`-`、`|` で描く。
 - リンクは `{endpoint}/` を表示する（endpoint を変えている場合はそれに合わせる。ポータルの URL が API と同じホストかは実装時に確認する）。端末が OSC 8 ハイパーリンクに対応していればクリックできるようにする。
 - `--open` を付けると、ブラウザでポータルを開く（`webbrowser.open`）。

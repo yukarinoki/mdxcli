@@ -12,16 +12,39 @@ mdx vm shutdown shindo-gpu01 --wait
 - 仕様書: [docs/SPEC.md](docs/SPEC.md)
 - AI エージェント向けガイド: [docs/AI_USAGE.md](docs/AI_USAGE.md)
 
-## インストール
+## Installation
+
+Requires Python 3.10+ and Git. Works on Linux, macOS and WSL (native Windows is not supported).
+
+Install with [uv](https://docs.astral.sh/uv/):
 
 ```
-uv venv && uv pip install -e '.[dev]'    # または: pip install -e .
-.venv/bin/mdx --help
+uv tool install git+https://github.com/yukarinoki/mdxcli
 ```
 
-## テスト
+Then set up your token:
 
 ```
+mdx configure
+```
+
+If `mdx` is not found, run `uv tool update-shell` and reopen your terminal.
+
+To upgrade or uninstall:
+
+```
+uv tool upgrade mdxcli
+uv tool uninstall mdxcli    # keeps your settings and token in ~/.mdxcli/
+```
+
+[pipx](https://pipx.pypa.io/) users can run `pipx install git+https://github.com/yukarinoki/mdxcli` instead.
+
+## 開発
+
+```
+git clone https://github.com/yukarinoki/mdxcli && cd mdxcli
+uv venv && uv pip install -e '.[dev]'
+uv tool install --editable .    # 手元のコードを mdx コマンドとして使う
 .venv/bin/pytest
 ```
 

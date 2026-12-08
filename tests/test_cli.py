@@ -201,3 +201,13 @@ def test_configure_list_masks_token(fake, run):
 def test_api_get(fake, run):
     r = run("api", "get", "/api/project/assigned/")
     assert out(r)[0]["uuid"] == PROJECT
+
+
+def test_configure_shows_api_enablement_help_and_saves(fake, run, interactive, tmp_path):
+    r = run("configure", input="tok\nshindo\nshindo-\njson\n")
+    assert r.exit_code == 0, r.output
+    assert "mdx-help@mdx.jp" in r.stderr
+    assert "enable API access" in r.stderr
+    # every framed line fits the box
+    assert len({len(l) for l in r.stderr.splitlines() if l[:1] in "┌│└" and l}) == 1
+    assert 'token = "tok"' in (tmp_path / "credentials.toml").read_text()
