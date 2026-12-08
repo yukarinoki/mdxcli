@@ -3,6 +3,8 @@ name = "mdxcli"
 version = "0.1.0"
 description = "Command line interface for the mdx I REST API, designed for shared lab projects"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "click>=8.1",
@@ -19,7 +21,7 @@ dev = ["pytest>=8"]
 mdx = "mdxcli.cli:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
