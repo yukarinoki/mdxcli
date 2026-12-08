@@ -50,4 +50,4 @@ uv tool install --editable .    # 手元のコードを mdx コマンドとし�
 
 テストは偽の mdx API（`tests/conftest.py`）に対して動く。本物の API には接続しない。
 
-状態: v1〜v3 をざっくり実装済み。本物の API での動作は未確認（SPEC.md §9）。
+状態: 読み取り系は本物の API で確認済み。VM の起動・停止・作成・削除は未確認（SPEC.md §9）。

@@ -12,6 +12,7 @@ from mdxcli import client as client_mod
 from mdxcli import safety, ui, vms
 
 PROJECT = "11111111-1111-1111-1111-111111111111"
+ORG = "22222222-2222-2222-2222-222222222222"
 
 
 def vm_uuid(n: int) -> str:
@@ -32,6 +33,8 @@ class FakeMdx:
         }
         self.calls: list[tuple[str, str]] = []
         self.valid_tokens = {"tok"}
+        self.max_page = 100
+        self.task_status = "Completed"
 
     def mutations(self):
         return [c for c in self.calls if c[0] != "GET"]
@@ -45,9 +48,14 @@ class FakeMdx:
         if auth.removeprefix("JWT ") not in self.valid_tokens:
             return httpx.Response(401, json={"detail": "bad token"})
         if path == "/api/project/assigned/":
-            return httpx.Response(200, json=[{"uuid": PROJECT, "name": "Lab"}])
+            return httpx.Response(200, json=[{"uuid": ORG, "name": "Org", "projects": [{"uuid": PROJECT, "name": "Lab"}]}])
         if path == f"/api/vm/project/{PROJECT}/":
-            return httpx.Response(200, json={"count": len(self.vms), "results": list(self.vms.values())})
+            page = int(request.url.params.get("page", 1))
+            size = min(int(request.url.params.get("page_size", 10)), self.max_page)
+            items = list(self.vms.values())
+            more = page * size < len(items)
+            return httpx.Response(200, json={"count": len(items), "next": "http://next" if more else None,
+                                             "results": items[(page - 1) * size:page * size]})
         if path == "/api/vm/deploy/":
             body = json.loads(request.content)
             self.vms[vm_uuid(99)] = {"uuid": vm_uuid(99), "name": body["vm_name"], "status": "PowerOFF"}
@@ -58,7 +66,9 @@ class FakeMdx:
             return httpx.Response(200, json=vm) if vm else httpx.Response(404)
         m = re.fullmatch(r"/api/history/vm/([^/]+)/", path)
         if m:
-            return httpx.Response(200, json={"results": [{"type": "power_on", "start_datetime": "2026-12-01T10:22:00"}]})
+            return httpx.Response(200, json={"results": [{
+                "type": "仮想マシン起動", "user_name": "someone@example.ac.jp",
+                "start_datetime": "2026-12-01 10:22:00", "status": self.task_status}]})
         m = re.fullmatch(r"/api/vm/([^/]+)/(power_on|power_off|shutdown|reboot|destroy)/", path)
         if m:
             vm = self.vms[m.group(1)]

@@ -21,7 +21,8 @@ awscli と同じように `mdx <対象> <操作> [引数]` の形で使う。
 | 認証 | `Authorization: JWT <token>` ヘッダ |
 | トークン取得 | 利用者がポータルに学認でログインし、右上の「トークン発行」で取得する（CLI からはできない） |
 | トークン更新 | `POST /api/refresh/`、ボディ `{"token": "<現在のトークン>"}`、新しい `token` が返る |
-| トークン有効期限 | 公開資料に記載なし。更新できなくなったらポータルで再発行する |
+| トークン有効期限 | 3 時間（2026-12 に実測）。更新すると、その時点から 3 時間になる。更新しても古いトークンは期限まで使える。期限が切れたらポータルで再発行する |
+| ページング | `{count, next, previous, results}`。`page_size` は 100 が上限なので、`next` がなくなるまで全ページを取る |
 | 所有者情報 | **VM の情報に作成者や所有者の項目はない**（参照実装 `mdx-rest-client-python` の docstring で確認した範囲）。このため所有者は CLI の側で管理する（§4） |
 
 ### 1.2 実装方針
@@ -95,7 +96,7 @@ refreshed_at = "2026-12-04T13:00:00+09:00"
 ### 2.5 トークンの更新
 
 - `auto_refresh = true`（既定）のとき、コマンドを実行する前に次の条件で `POST /api/refresh/` を呼び、新しいトークンを `credentials.toml` に保存する。
-  - トークンが JWT で `iat`（または `orig_iat`）と `exp` を持つなら、有効期間の半分を過ぎたとき。
+  - トークンが JWT で `iat`（または `orig_iat`）と `exp` を持つなら、有効期間の半分を過ぎたとき。`orig_iat` は更新しても変わらないため、`refreshed_at` のほうが新しければそちらを起点にする。
   - そうでなければ、`refreshed_at` から `refresh_interval_min` 分以上経ったとき（`refreshed_at` が分からない、貼り付けたばかりのトークンは更新しない）。
 - API が 401 を返したら、1 回だけ更新してから再試行する。それでも 401 なら終了コード 3（認証エラー）で終わり、「ポータルでトークンを再発行して `mdx configure` してください」と案内する。
 - `credentials.toml` には `.lock` で排他ロック（`fcntl.flock`）を取ってから書き込む。一時ファイルに書いてから rename する。複数のコマンドを同時に実行しても壊れないようにするため。
@@ -222,9 +223,9 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
 
 ### 5.2 追加の安全チェック
 
-- **destroy**: VM の status が `PowerOFF` でなければ拒否する（終了コード 10）。先に `mdx vm shutdown` するよう案内する。
+- **destroy**: VM の status が停止済み（`PowerOFF` か `Deallocated`）でなければ拒否する（終了コード 10）。先に `mdx vm shutdown` するよう案内する。操作履歴に実行中（`Running`）の処理がある場合も拒否する（停止中でも OVF エクスポートなどが動いていることがあるため）。
 - **stop（強制的に電源を切る）**: 確認画面に、保存していないデータが失われる可能性があること、通常は shutdown を使うべきことを表示する（§5.4）。
-- **start**: 既に `PowerON` なら何もしないで成功（終了コード 0、`"changed": false`）。shutdown や stop で既に `PowerOFF` の場合も同じ。
+- **start**: 既に `PowerON` なら何もしないで成功（終了コード 0、`"changed": false`）。shutdown や stop で既に停止済み（`PowerOFF` か `Deallocated`）の場合も同じ。
 - **同じ VM が複数見つかる**などの曖昧さがあるときは、変更系の操作を行わない（§3.2）。
 
 ### 5.3 他人の VM を操作する手順（W / D レベル）
@@ -237,7 +238,7 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
 4. 確認プロンプトで**理由を入力した**（空欄は不可）。理由は監査ログに残す。
 
 `--yes` は、このフラグと一緒に使っても効かない。
-destroy の場合は、§5.2 のチェック（`PowerOFF` であること）も満たす必要がある。
+destroy の場合は、§5.2 のチェック（停止済みで、実行中の処理がないこと）も満たす必要がある。
 この手順で実行した操作は、監査ログに `forced_not_mine: true` と理由が残る。
 
 ### 5.4 確認画面
@@ -421,12 +422,13 @@ Default output format (json/table/text) [json]:
 
 #### `mdx project list`（R）
 API: `GET /api/project/assigned/`
-出力の各要素: `id`, `name`, その他 API が返す項目
+API は機関ごとに `projects` をまとめて返すので、プロジェクト単位に展開する。
+出力の各要素: `id`, `name`, `organization`, `default`, `raw`
 
 ### 7.3 vm（v1: 読み取り）
 
 #### `mdx vm list [--all] [--status STATUS] [--name-prefix P]`（R）
-API: `GET /api/vm/project/{project_id}/?page=1&page_size=10000`
+API: `GET /api/vm/project/{project_id}/`（全ページ）
 既定では**自分の VM（`owner == "me"`）だけ**を出す。`--all` を付けるとプロジェクトの全員の VM を出す（読むだけなので制限しない）。
 `--status` と `--name-prefix` は、表示する VM を絞り込む。
 
@@ -454,15 +456,16 @@ JSON の出力:
 - `table` のときは表の下に `プロジェクト全体: 24 台中 9 台稼働 / 自分: 3 台中 1 台稼働` と表示する。
 - `text` のときは stdout には VM の行だけを出し、summary は stderr に 1 行で出す（パイプで扱いやすくするため）。
 
-`status` の値: `PowerON` / `PowerOFF` / `Suspended` / `NotFound` / `Deploying` / `Detached`（API の値をそのまま使う）
+`status` の値: `PowerON` / `PowerOFF` / `Deallocated` / `Suspended` / `NotFound` / `Deploying` / `Detached`（API の値をそのまま使う）。
+停止した VM は、数分後に mdx が自動で `Deallocated` にする（履歴では「自動休止」）。
 
 #### `mdx vm describe <vm>`（R）
 API: `GET /api/vm/{vm_id}/`
-出力: 一覧の項目 + `os_type`, `cpu`, `memory`, `gpu`, `pack_type`, `pack_num`, `service_networks`, `storage_network`, `hard_disks`, `raw`
+出力: 一覧の項目 + `os_type`, `cpu`, `memory`, `gpu`, `pack_type`, `pack_num`, `service_networks`, `storage_networks`, `hard_disks`, `raw`
 
 #### `mdx vm history <vm> [--limit N]`（R）
 API: `GET /api/history/vm/{vm_id}/?page=1&page_size=N`
-API のレスポンスをほぼそのまま返す（項目の中身は未確認。実装時に確認して、この仕様書に追記する）。
+API のレスポンスをそのまま返す。主な項目: `user_name`（操作した人。自動処理は `System`）, `type`（`仮想マシン起動`、`デプロイ` など）, `start_datetime`, `end_datetime`, `status`（`Running` / `Completed` / `Failed`）。
 
 #### `mdx vm adopt <vm>` / `mdx vm disown <vm>`（ローカルのみ）
 `owned.json` に登録する／外す。API は（VM を探すため以外には）呼ばない。
@@ -482,8 +485,8 @@ API のレスポンスをほぼそのまま返す（項目の中身は未確認�
 | コマンド | API | レベル | `--wait` の目標 |
 |---|---|---|---|
 | `mdx vm start <vm> [--service-level spot\|guarantee]` | `POST /api/vm/{id}/power_on/` ボディ `{"service_level": "spot"}`（既定 spot） | W | `PowerON` |
-| `mdx vm shutdown <vm>` | `POST /api/vm/{id}/shutdown/` | W | `PowerOFF` |
-| `mdx vm stop <vm>` | `POST /api/vm/{id}/power_off/` | W | `PowerOFF` |
+| `mdx vm shutdown <vm>` | `POST /api/vm/{id}/shutdown/` | W | `PowerOFF` か `Deallocated` |
+| `mdx vm stop <vm>` | `POST /api/vm/{id}/power_off/` | W | `PowerOFF` か `Deallocated` |
 | `mdx vm reboot <vm>` | `POST /api/vm/{id}/reboot/` | W | `PowerON`（一度 status が変わったのを確認してから） |
 
 `--wait` は `GET /api/vm/{id}/` を 10 秒間隔で確認する。
@@ -525,7 +528,7 @@ API: `POST /api/vm/{id}/destroy/`
 ### 7.6 catalog
 
 #### `mdx catalog list`（R）
-API: `GET /api/catalog/project/{project_id}/?page=1&page_size=10000`
+API: `GET /api/catalog/project/{project_id}/`（全ページ）
 
 ### 7.7 audit
 
@@ -565,10 +568,16 @@ tests/
 - 安全チェック（`safety.py`）は、**API を呼ぶ処理の直前で必ず通る**構造にする。コマンドごとにチェックを書くのではなく、変更系の操作は 1 つの関数（例: `guarded_action(level, vm, action_fn)`）を経由させ、そこで所有者の判定 → 安全チェック → 確認 → 監査ログ → 実行の順に処理する。
 - テストでは HTTP をモックする（`respx` など）。特に「他人の VM は拒否される」「TTY でなければ 11 になる」「`--yes` が他人の VM と destroy に効かない」を必ずテストする。
 
-## 9. 未確認の事項（実装時に確認する）
+## 9. 本物の API での確認状況（2026-12-08）
 
-- [ ] `GET /api/vm/project/{id}/` の各要素に `status` が含まれるか（含まれなければ list で 1 台ずつ詳細を取る必要がある）
-- [ ] 操作履歴 API に実行者（ユーザー名など）が含まれるか → 含まれれば所有者の自動判定に使う
-- [ ] トークンの有効期限と、更新したときに古いトークンが無効になるかどうか
-- [ ] 研究室のプロジェクトで、自分の権限で各 API を呼べるか
-- [ ] API のページングの形式（`count` / `next` があるか）
+確認済み:
+
+- [x] 読み取り系のコマンド全部と、トークンの更新
+- [x] VM 一覧の各要素に `status` が含まれる
+- [x] 操作履歴に実行者（`user_name`）が含まれる。ただし作成の記録が残っていない VM もある
+
+未確認:
+
+- [ ] start / shutdown / stop / reboot / deploy / clone / destroy の実行（偽の API でのテストのみ）
+- [ ] トークンの更新を何回も続けられるか（更新できる期間に上限があるか）
+- [ ] 操作履歴の「デプロイ」の実行者を、所有者の自動判定に使うか

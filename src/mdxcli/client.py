@@ -17,16 +17,22 @@ from .errors import ApiError, AuthError, NotFoundError
 # Tests replace this with httpx.MockTransport.
 TRANSPORT: httpx.BaseTransport | None = None
 
-VM_STATUSES = ("PowerON", "PowerOFF", "Suspended", "NotFound", "Deploying", "Detached")
+VM_STATUSES = ("PowerON", "PowerOFF", "Deallocated", "Suspended", "NotFound", "Deploying", "Detached")
+# mdx moves a stopped VM to Deallocated by itself after a few minutes (自動休止).
+OFF_STATUSES = ("PowerOFF", "Deallocated")
+PAGE_SIZE = 100  # the server caps page_size at 100
 
 
 def _jwt_times(token: str) -> tuple[float | None, float | None]:
-    """(iat, exp) from the JWT payload, without verifying it. (None, None) if not a JWT."""
+    """(issued, exp) from the JWT payload, without verifying it. (None, None) if not a JWT.
+
+    mdx tokens only carry orig_iat, which may stay at the first login across refreshes.
+    """
     try:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
         claims = json.loads(base64.urlsafe_b64decode(payload))
-        iat = claims.get("orig_iat") or claims.get("iat")
+        iat = claims.get("iat") or claims.get("orig_iat")
         return (float(iat) if iat else None, float(claims["exp"]) if "exp" in claims else None)
     except Exception:
         return None, None
@@ -120,6 +126,8 @@ class MdxClient:
             return False
         iat, exp = _jwt_times(self.token)
         now = time.time()
+        if iat and self.refreshed_at:
+            iat = max(iat, datetime.fromisoformat(self.refreshed_at).timestamp())
         if iat and exp and exp > iat:
             return now > iat + (exp - iat) / 2  # past half of the lifetime
         if self.settings.refresh_interval_min <= 0:
@@ -138,11 +146,29 @@ class MdxClient:
 
     # ---- endpoints -------------------------------------------------------
 
+    def get_all(self, path: str) -> list[dict[str, Any]]:
+        """Every page of a paginated list."""
+        items: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            data = self.get(path, page=page, page_size=PAGE_SIZE)
+            items += _results(data)
+            if not isinstance(data, dict) or not data.get("next"):
+                return items
+            page += 1
+
     def projects(self) -> list[dict[str, Any]]:
-        return _results(self.get("/api/project/assigned/"))
+        """Assigned projects. The API groups them by organization; flatten that."""
+        out = []
+        for item in _results(self.get("/api/project/assigned/")):
+            if "projects" in item:
+                out += [{**p, "organization": item.get("name")} for p in item["projects"]]
+            else:
+                out.append(item)
+        return out
 
     def vm_list(self, project: str) -> list[dict[str, Any]]:
-        return _results(self.get(f"/api/vm/project/{project}/", page=1, page_size=10000))
+        return self.get_all(f"/api/vm/project/{project}/")
 
     def vm_get(self, vm_id: str) -> dict[str, Any]:
         info = self.get(f"/api/vm/{vm_id}/")
@@ -175,7 +201,7 @@ class MdxClient:
         return self.post(f"/api/vm/{vm_id}/destroy/")
 
     def catalogs(self, project: str) -> list[dict[str, Any]]:
-        return _results(self.get(f"/api/catalog/project/{project}/", page=1, page_size=10000))
+        return self.get_all(f"/api/catalog/project/{project}/")
 
 
 def _body(resp: httpx.Response) -> Any:

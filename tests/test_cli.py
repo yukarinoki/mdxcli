@@ -200,7 +200,7 @@ def test_configure_list_masks_token(fake, run):
 
 def test_api_get(fake, run):
     r = run("api", "get", "/api/project/assigned/")
-    assert out(r)[0]["uuid"] == PROJECT
+    assert out(r)[0]["projects"][0]["uuid"] == PROJECT
 
 
 def test_configure_shows_api_enablement_help_and_saves(fake, run, interactive, tmp_path):
@@ -211,3 +211,48 @@ def test_configure_shows_api_enablement_help_and_saves(fake, run, interactive, t
     # every framed line fits the box
     assert len({len(l) for l in r.stderr.splitlines() if l[:1] in "┌│└" and l}) == 1
     assert 'token = "tok"' in (tmp_path / "credentials.toml").read_text()
+    assert f'project = "{PROJECT}"' in (tmp_path / "config.toml").read_text()
+
+
+# ---- behavior seen on the real API ----------------------------------------------
+
+
+def test_project_list_flattens_organizations(fake, run):
+    rows = out(run("project", "list"))
+    assert [(p["id"], p["organization"], p["default"]) for p in rows] == [(PROJECT, "Org", True)]
+
+
+def test_list_follows_pages(fake, run):
+    fake.max_page = 4
+    assert out(run("vm", "list", "--all"))["summary"]["project_total"] == 6
+
+
+def test_deallocated_counts_as_stopped(fake, run, interactive):
+    fake.vms[vm_uuid(2)]["status"] = "Deallocated"
+    assert out(run("vm", "shutdown", "shindo-old", "--yes"))["changed"] is False
+    assert fake.mutations() == []
+    assert run("vm", "destroy", "shindo-old", input="shindo-old\n").exit_code == 0
+    assert vm_uuid(2) not in fake.vms
+
+
+def test_destroy_refused_while_task_running(fake, run, interactive):
+    fake.task_status = "Running"
+    for ref in ("shindo-old", vm_uuid(2)):
+        assert run("vm", "destroy", ref, input="shindo-old\n").exit_code == 10
+    assert fake.mutations() == []
+
+
+def test_refreshed_token_is_not_refreshed_every_call(fake, monkeypatch):
+    import base64
+    import time
+
+    from mdxcli import client, config
+
+    now = time.time()
+    claims = {"orig_iat": now - 50 * 3600, "exp": now + 3 * 3600}
+    tok = "h." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".s"
+    c = client.MdxClient(config.load_settings(), token=tok)
+    c.refreshed_at = config.now_iso()
+    assert c.needs_refresh() is False
+    c.refreshed_at = None
+    assert c.needs_refresh() is True

@@ -13,7 +13,7 @@ import click
 import yaml
 
 from . import audit, config, ui, vms
-from .client import MdxClient
+from .client import OFF_STATUSES, VM_STATUSES, MdxClient
 from .errors import MdxError, NeedsHuman, NotFoundError, UsageError, WaitTimeout
 from .output import emit, emit_error
 from .ownership import Registry
@@ -296,8 +296,9 @@ def project_list(app: App):
     rows = []
     for p in app.client.projects():
         pid, name = _project_label(p)
-        rows.append({"id": pid, "name": name, "default": pid == app.settings.project, "raw": p})
-    emit(rows, app.output, columns=("id", "name", "default"))
+        rows.append({"id": pid, "name": name, "organization": p.get("organization"),
+                     "default": pid == app.settings.project, "raw": p})
+    emit(rows, app.output, columns=("id", "name", "organization", "default"))
 
 
 @cli.group()
@@ -309,7 +310,7 @@ def catalog():
 @pass_app
 def catalog_list(app: App):
     """Templates available for deploy."""
-    emit(app.client.catalogs(app.project()), app.output)
+    emit(app.client.catalogs(app.project()), app.output, columns=("uuid", "name", "template_name", "os_name", "os_version", "gpu_required"))
 
 
 @cli.group("audit")
@@ -358,7 +359,7 @@ def vm():
 
 @vm.command("list")
 @click.option("--all", "show_all", is_flag=True, help="Show every VM in the project, not only yours.")
-@click.option("--status", type=click.Choice(["PowerON", "PowerOFF", "Suspended", "NotFound", "Deploying", "Detached"]))
+@click.option("--status", type=click.Choice(VM_STATUSES))
 @click.option("--name-prefix", help="Only VMs whose name starts with this.")
 @pass_app
 def vm_list(app: App, show_all, status, name_prefix):
@@ -390,7 +391,7 @@ def vm_describe(app: App, vm_ref):
     detail = app.client.vm_get(v["id"])
     out = {k: v[k] for k in VM_COLUMNS}
     out["status"] = vms.normalize(detail)["status"] or v["status"]
-    for key in ("os_type", "cpu", "memory", "gpu", "pack_type", "pack_num", "service_networks", "storage_network", "hard_disks"):
+    for key in ("os_type", "cpu", "memory", "gpu", "pack_type", "pack_num", "service_networks", "storage_networks", "hard_disks"):
         out[key] = detail.get(key) if isinstance(detail, dict) else None
     out["raw"] = detail
     emit(out, app.output)
@@ -403,7 +404,7 @@ def vm_describe(app: App, vm_ref):
 def vm_history(app: App, vm_ref, limit):
     """Operation history of a VM."""
     v = app.resolve(vm_ref)
-    emit(app.client.vm_history(v["id"], limit), app.output)
+    emit(app.client.vm_history(v["id"], limit), app.output, columns=("start_datetime", "end_datetime", "type", "user_name", "status"))
 
 
 @vm.command("adopt")
@@ -450,19 +451,19 @@ def _mutating_options(f):
 
 
 POWER = {
-    # action: (api method, target status, statuses where it's a no-op, extra warning)
-    "start": ("power_on", "PowerON", ("PowerON",), []),
-    "shutdown": ("shutdown", "PowerOFF", ("PowerOFF",), []),
-    "stop": ("power_off", "PowerOFF", ("PowerOFF",), [
+    # action: (api method, target statuses, statuses where it's a no-op, extra warning)
+    "start": ("power_on", ("PowerON",), ("PowerON",), []),
+    "shutdown": ("shutdown", OFF_STATUSES, OFF_STATUSES, []),
+    "stop": ("power_off", OFF_STATUSES, OFF_STATUSES, [
         "This will force power off the VM. Unsaved data may be lost.",
         "Use `mdx vm shutdown` for a graceful shutdown.",
     ]),
-    "reboot": ("reboot", "PowerON", (), []),
+    "reboot": ("reboot", ("PowerON",), (), []),
 }
 
 
 def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, timeout, **api_kwargs):
-    method, target, noop, warning = POWER[action]
+    method, targets, noop, warning = POWER[action]
     v = app.resolve(vm_ref)
     if v["status"] in noop:
         emit({"id": v["id"], "name": v["name"], "action": action, "changed": False, "dry_run": dry_run,
@@ -475,7 +476,7 @@ def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, tim
     if result.get("changed") and wait:
         if action == "reboot":
             time.sleep(vms.POLL_INTERVAL)
-        result["status_after"] = vms.wait_for(app.client, v["id"], target, timeout)
+        result["status_after"] = vms.wait_for(app.client, v["id"], targets, timeout)
     result.pop("response", None)
     emit(result, app.output)
 

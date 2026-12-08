@@ -11,7 +11,7 @@ from typing import Any, Callable
 import click
 
 from . import audit, ui
-from .client import MdxClient
+from .client import OFF_STATUSES, MdxClient
 from .errors import MdxError, NeedsHuman, SafetyRefused
 
 W = "W"  # change: start/shutdown/stop/reboot
@@ -39,7 +39,7 @@ def _history_lines(client: MdxClient, vm_id: str) -> list[str]:
     for h in items:
         ts = next((str(h[k]) for k in ("start_datetime", "created_at", "start_time", "date", "timestamp") if h.get(k)), "?")
         op = next((str(h[k]) for k in ("type", "operation", "action", "task_type", "name") if h.get(k)), "?")
-        who = next((str(h[k]) for k in ("user", "username", "operator", "created_by") if h.get(k)), "")
+        who = next((str(h[k]) for k in ("user_name", "user", "username", "operator", "created_by") if h.get(k)), "")
         out.append(f"  {ts[:16].replace('T', ' ')}  {op}" + (f"  by {who}" if who else ""))
     return out
 
@@ -140,7 +140,7 @@ def guarded_action(
         raise err
 
     # --- safety checks (also enforced in dry-run) ---
-    if level == D and vm["status"] != "PowerOFF":
+    if level == D and vm["status"] not in OFF_STATUSES:
         refuse(SafetyRefused(
             f"VM '{vm['name']}' is {vm['status']}. Shut it down first: mdx vm shutdown {vm['id']}",
             {"status": vm["status"]},
@@ -151,6 +151,15 @@ def guarded_action(
             f"A human can operate it from a terminal with {NOT_MINE_FLAG}.",
             {"owner": vm["owner"]},
         ))
+
+    if level == D:
+        # A stopped VM can still be busy, e.g. with an OVF export.
+        running = [h.get("type") for h in ctx.client.vm_history(vm["id"], limit=100) if h.get("status") == "Running"]
+        if running:
+            refuse(SafetyRefused(
+                f"VM '{vm['name']}' has running tasks ({', '.join(map(str, running))}). Wait for them to finish.",
+                {"running_tasks": running},
+            ))
 
     needs_prompt = (not mine) or level == D or not yes
     if dry_run:

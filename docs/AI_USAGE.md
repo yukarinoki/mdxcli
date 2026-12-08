@@ -65,7 +65,8 @@
 - `vms` は既定で自分の VM だけ。`--all` で全員分。
 - `summary` は常にプロジェクト全体を数えた値（`--status` などの絞り込みの影響を受けない）。
 
-- `status`: `PowerON` / `PowerOFF` / `Suspended` / `NotFound` / `Deploying` / `Detached`
+- `status`: `PowerON` / `PowerOFF` / `Deallocated` / `Suspended` / `NotFound` / `Deploying` / `Detached`
+  - `PowerOFF` と `Deallocated` はどちらも停止済み
 - `owner`: `me`（自分）/ `unknown`（他人または不明）/ `excluded`（自分のものから外した）
   - **`unknown` と `excluded` は他人の VM として扱うこと。**
 

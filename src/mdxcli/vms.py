@@ -71,16 +71,16 @@ def current_status(client: MdxClient, vm_id: str) -> str | None:
     return normalize(client.vm_get(vm_id))["status"]
 
 
-def wait_for(client: MdxClient, vm_id: str, target: str, timeout: float, require_change_from: str | None = None) -> str:
-    """Poll until the VM reaches target. With require_change_from, first wait to leave that status (reboot)."""
+def wait_for(client: MdxClient, vm_id: str, targets: tuple[str, ...], timeout: float, require_change_from: str | None = None) -> str:
+    """Poll until the VM reaches one of targets. With require_change_from, first wait to leave that status (reboot)."""
     deadline = time.monotonic() + timeout
     left_initial = require_change_from is None
     while True:
         status = current_status(client, vm_id)
         if not left_initial and status != require_change_from:
             left_initial = True
-        if left_initial and status == target:
+        if left_initial and status in targets:
             return status
         if time.monotonic() >= deadline:
-            raise WaitTimeout(f"Timed out waiting for {target} (current: {status})", {"status": status})
+            raise WaitTimeout(f"Timed out waiting for {' or '.join(targets)} (current: {status})", {"status": status})
         time.sleep(POLL_INTERVAL)
