@@ -17,7 +17,7 @@
 5. **`mdx vm stop`（強制的に電源を切る）より `mdx vm shutdown` を使う。** stop を使うのは、利用者が明示的に頼んだときだけ。
 6. 状態を変えるコマンドは、まず **`--dry-run`** で実行して結果を利用者に見せる。実行してよいと言われてから、`--dry-run` を外して `--yes` を付けて実行する。
 7. 終了コード **10（SAFETY_REFUSED）や 11（NEEDS_HUMAN）が返ったら、別の方法で目的を果たそうとしない。** 理由をそのまま利用者に伝えて止まる。
-8. **`mdx vm login`、`mdx vm init`、`mdx vm ssh-configure` は実行しない**（`ssh-configure --dry-run` はよい）。VM をインターネットに公開したり、VM の中でスクリプトを実行したりする操作なので、人に端末で実行してもらう。`~/.mdxcli/ssh.json` と `ssh_config` も書き換えない。`~/.mdxcli/init.sh`（`mdx vm init` が VM で実行するスクリプト）は、利用者に頼まれたときだけ編集する。
+8. **`mdx vm login` と `mdx vm init` は実行しない。**VM をインターネットに公開したり、VM の中でスクリプトを実行したりする操作なので、人に端末で実行してもらう。`~/.mdxcli/ssh.json` と `ssh_config` も書き換えない。`~/.mdxcli/init.sh`（`mdx vm init` が VM で実行するスクリプト）は、利用者に頼まれたときだけ編集する。
 9. `mdx completion` は人が端末で使うもの。利用者のシェルの設定（`~/.bashrc` など）を変えるので、AI からは実行しない。
 10. トークン（`credentials.toml` の中身や `MDX_TOKEN`）を表示しない。ログや外部サービスにも送らない。
 
@@ -48,6 +48,8 @@
 | `mdx vm deallocate <vm>`（別名 `down`） | 同上。計算資源を解放する（ディスクは残る）。稼働中ならシャットダウンも行われる。強制停止になる VM では終了コード 11 になるので、人に頼む |
 | `mdx vm reboot <vm>` | 同上 |
 | `mdx vm stop <vm>` | 利用者が明示的に強制停止を頼んだときだけ。同上 |
+| `mdx vm ssh-configure <vm>` | `--dry-run` で DNAT と ACL の変更を見せる → 確認 → `--yes`。数分かかる。VM をインターネットに公開し、共有のグローバル IP を 1 つ使うことを伝える。VM が停止中なら `--dry-run` は使えないので、先に `mdx vm start` の確認を取って起動する。`--from` は利用者が接続元を指定したときだけ付ける。終わったら出力の `command`（ssh コマンド）を伝える |
+| `mdx vm ssh-configure <vm> --remove` | 同上。`mdx` が作った DNAT・ACL・SSH の設定を消す。SSH でつながらなくなることを伝える |
 | `mdx vm create --spec f.yaml` | AI からは `--spec` が必須（質問形式は人が端末で使うもの）。spec の中身を見せて確認 → `--yes --wait` |
 | `mdx vm clone <vm> --name NEW` | 同上 |
 

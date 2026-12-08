@@ -1166,3 +1166,33 @@ def test_completion_needs_a_human_to_change_files(fake, run, tmp_path):
     assert run("completion", "zsh").exit_code == 11
     assert "compdef" in run("completion", "zsh", "--print").stdout
     assert not (tmp_path / "home" / ".zshrc").exists()
+
+
+# ---- ssh-configure without a terminal ---------------------------------------------------
+
+
+def test_ssh_configure_with_yes_works_without_a_terminal(fake, run, ssh_home):
+    conf = ssh_home / ".ssh" / "config"
+    conf.write_text(OWN_CONFIG)
+    assert out(run("vm", "ssh-configure", "shindo-gpu01", "--dry-run"))["changed"] is False
+    assert run("vm", "ssh-configure", "shindo-gpu01").exit_code == 11  # not approved yet
+    assert fake.mutations() == []
+
+    r = run("vm", "ssh-configure", "shindo-gpu01", "--yes")
+    assert r.exit_code == 0 and out(r)["changed"] is True, r.output
+    assert (fake.dnats[-1]["dst_address"], fake.acls[-1]["src_address"]) == ("10.0.0.1", "203.0.113.5")
+    assert conf.read_text() == OWN_CONFIG  # the user's own file is left alone
+    assert "Open SSH to the internet" in r.stderr
+
+    dnats, acls = len(fake.dnats), len(fake.acls)
+    assert run("vm", "ssh-configure", "shindo-gpu01", "--remove").exit_code == 11
+    assert out(run("vm", "ssh-configure", "shindo-gpu01", "--remove", "--yes"))["changed"] is True
+    assert (len(fake.dnats), len(fake.acls)) == (dnats - 1, acls - 1)
+
+
+def test_ssh_configure_yes_has_limits(fake, run, ssh_home):
+    assert run("vm", "ssh-configure", "tanaka-exp", "--yes").exit_code == 10
+    (ssh_home / ".ssh" / "config").write_text("Host shindo-gpu01\n  HostName 192.0.2.1\n")
+    assert run("vm", "ssh-configure", "shindo-gpu01", "--yes").exit_code == 11  # the user has settings of their own
+    assert run("vm", "login", "shindo-gpu01").exit_code == 11
+    assert fake.mutations() == []

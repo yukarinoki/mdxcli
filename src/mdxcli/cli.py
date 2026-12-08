@@ -1009,8 +1009,11 @@ def _net_record(app: App, v: dict[str, Any]):
 
 
 def _ssh_prepare(app: App, v: dict[str, Any], user: str | None, key: str | None, source: str | None,
-                 dry_run: bool = False, confirm: bool = True) -> dict[str, Any]:
-    """Make the VM reachable by SSH and save its settings. Always shows the changes; asks first if confirm is set."""
+                 dry_run: bool = False, confirm: bool = True, yes: bool = False) -> dict[str, Any]:
+    """Make the VM reachable by SSH and save its settings. Always shows the changes; asks first if confirm is set.
+
+    yes: the user has already agreed, so don't ask, and don't require a terminal.
+    """
     if v["owner"] != "me":
         raise SafetyRefused(f"VM '{v['name']}' is not yours (owner: {v['owner']}). mdx only sets up SSH for your own VMs.", {"owner": v["owner"]})
     entry = ssh.load().get(v["id"], {})
@@ -1030,7 +1033,7 @@ def _ssh_prepare(app: App, v: dict[str, Any], user: str | None, key: str | None,
         if dry_run:
             raise UsageError(f"VM '{v['name']}' is not running. Its IP address is only known while it runs.")
         ui.echo(ui._style(f"VM '{v['name']}' is not running ({v['status']}).", "yellow"))
-        started = guarded_action(app.ctx(), level=W, action="start", vm=v, yes=not confirm, run=lambda: app.client.power_on(v["id"]))
+        started = guarded_action(app.ctx(), level=W, action="start", vm=v, yes=yes or not confirm, run=lambda: app.client.power_on(v["id"]))
         if not started.get("changed"):
             raise click.exceptions.Exit(1)
         _wait_status(app, v, ("PowerON",), 600, f"Starting {v['name']}", keep=True)
@@ -1050,8 +1053,8 @@ def _ssh_prepare(app: App, v: dict[str, Any], user: str | None, key: str | None,
         if p["acl"]:
             lines.append(f"Allow SSH (port 22) from {p['source']} (new ACL rule)")
         lines += [f"Remove your old rule for {r['src_address']}/{r['src_mask']}" for r in p["acl_remove"]]
-        if not dry_run and not ui.is_interactive():
-            raise NeedsHuman("This would change the DNAT or ACL of the project. A human has to run it at a terminal.", {"changes": lines})
+        if not dry_run and not yes and not ui.is_interactive():
+            raise NeedsHuman("This would change the DNAT or ACL of the project. Pass --yes after the user has approved the changes.", {"changes": lines})
         box = ui.Box("Open SSH to the internet", color="yellow")
         box.line(f"VM: {v['name']}")
         box.line()
@@ -1063,7 +1066,7 @@ def _ssh_prepare(app: App, v: dict[str, Any], user: str | None, key: str | None,
             box.line("Other ports may be open too. Use keys, not passwords.")
         box.close()
         if not dry_run:
-            if confirm and not click.confirm("Continue?", default=False, err=True):
+            if confirm and not yes and not click.confirm("Continue?", default=False, err=True):
                 ui.echo("Aborted. Nothing was changed.")
                 raise click.exceptions.Exit(1)
             ssh.save(v["id"], name=v["name"], user=user, identity_file=key)
@@ -1201,20 +1204,23 @@ def _connect(app: App, v: dict[str, Any], entry: dict[str, Any]) -> None:
 @_ssh_options
 @click.option("--remove", is_flag=True, help="Undo: remove the DNAT, ACL rules and SSH settings that mdx made for this VM.")
 @click.option("--dry-run", is_flag=True, help="Show what would change.")
+@click.option("-y", "--yes", is_flag=True, help="Skip the confirmation. Your SSH config is still never changed without asking.")
 @pass_app
-def vm_ssh_configure(app: App, vm_ref, user, key, source, remove, dry_run):
+def vm_ssh_configure(app: App, vm_ref, user, key, source, remove, dry_run, yes):
     """Set up SSH to a VM (DNAT, ACL, SSH config) and show the login command."""
     if remove:
-        _ssh_remove(app, _resolve_or_deleted(app, vm_ref), dry_run)
+        _ssh_remove(app, _resolve_or_deleted(app, vm_ref), dry_run, yes)
         return
     v = app.resolve(vm_ref)
     path = Path(app.settings.ssh_config).expanduser()
-    if not dry_run and ui.is_interactive() and not ssh.load().get(v["id"], {}).get("host"):
+    if not dry_run and not ssh.load().get(v["id"], {}).get("host"):
         own = ssh.existing_host(v["name"], path)
+        if own and not ui.is_interactive():
+            raise NeedsHuman(f"{app.settings.ssh_config} already has '{ssh.alias(v['name'])}'. A human has to decide at a terminal which settings to use.")
         if own and not click.confirm(f"{app.settings.ssh_config} already has '{ssh.alias(v['name'])}' ({own['hostname']}). Let the mdx settings take precedence?", default=False, err=True):
             ui.echo("Aborted. Nothing was changed.")
             return
-    out = _ssh_prepare(app, v, user, key, source, dry_run)
+    out = _ssh_prepare(app, v, user, key, source, dry_run, yes=yes)
     if not ssh.has_include(path) and not dry_run and ui.is_interactive():
         ui.echo()
         _offer_include(app.settings.ssh_config)
@@ -1233,19 +1239,19 @@ def _resolve_or_deleted(app: App, ref: str) -> dict[str, Any]:
         raise
 
 
-def _ssh_remove(app: App, v: dict[str, Any], dry_run: bool) -> None:
+def _ssh_remove(app: App, v: dict[str, Any], dry_run: bool, yes: bool) -> None:
     entry = ssh.load().get(v["id"], {})
     lines = ([f"DNAT {entry['dnat']['pool_address']} -> {entry['dnat']['dst_address']}"] if entry.get("dnat") else []) + [
         f"ACL rule: {a['src_address']}/{a['src_mask']} -> {a['dst_address']} port {a['dst_port']}" for a in entry.get("acls") or []]
     out = {"id": v["id"], "name": v["name"], "removed": lines, "changed": False, "dry_run": dry_run, "problems": []}
     if entry and not dry_run:
-        if not ui.is_interactive():
-            raise NeedsHuman("Confirmation by a human at a terminal is required.", {"changes": lines})
+        if not yes and not ui.is_interactive():
+            raise NeedsHuman("Confirmation is required. Pass --yes after the user has approved the changes.", {"changes": lines})
         box = ui.Box("Remove SSH access", color="yellow")
         for line in [f"VM: {v['name']}", *lines, "SSH settings written by mdx"]:
             box.line(line)
         box.close()
-        if not click.confirm("Continue?", default=False, err=True):
+        if not yes and not click.confirm("Continue?", default=False, err=True):
             ui.echo("Aborted. Nothing was changed.")
             return
         out["problems"] = ssh.cleanup(app.client, app.project(), v["id"], ui.echo, _net_record(app, v))
