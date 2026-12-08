@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import getpass
+import os
 import sys
 import time
 import webbrowser
@@ -13,7 +14,7 @@ from typing import Any
 import click
 import yaml
 
-from . import audit, config, ui, vms
+from . import audit, config, pretty, ui, vms
 from .client import OFF_STATUSES, VM_STATUSES, MdxClient
 from .errors import MdxError, NeedsHuman, NotFoundError, UsageError, WaitTimeout
 from .output import emit, emit_error
@@ -103,9 +104,9 @@ pass_app = click.make_pass_decorator(App)
 def cli(ctx, profile, project, endpoint, no_color, debug):
     """mdx I command line interface for shared lab projects.
 
-    Output is plain text. Add --json or --table to any command to change it.
+    Output is for humans. Add --json or --table to any command to change it.
     """
-    ui.NO_COLOR = no_color
+    ui.NO_COLOR = no_color or bool(os.environ.get("NO_COLOR"))
     ctx.obj = App(profile, project, endpoint, debug)
 
 
@@ -240,7 +241,7 @@ def configure_set(app: App, key, value):
         if value != "-":
             raise UsageError("Pass the token on stdin so it doesn't end up in shell history: echo $T | mdx configure set token -")
         config.write_token(app.settings.profile, config.clean_token(sys.stdin.read()))
-        emit({"key": "token", "saved": True}, app.output)
+        emit({"key": "token", "saved": True}, app.output, pretty.configure_set)
         return
     if key not in config.CONFIG_KEYS:
         raise UsageError(f"Unknown key '{key}'. Valid keys: token, {', '.join(config.CONFIG_KEYS)}")
@@ -252,7 +253,7 @@ def configure_set(app: App, key, value):
     else:
         conf[key] = value
     config.write_config(app.settings.profile, conf)
-    emit({"key": key, "value": conf[key]}, app.output)
+    emit({"key": key, "value": conf[key]}, app.output, pretty.configure_set)
 
 
 @configure.command("get")
@@ -266,7 +267,7 @@ def configure_get(app: App, key):
         value = getattr(app.settings, key)
     else:
         raise UsageError(f"Unknown key '{key}'")
-    emit({"key": key, "value": value}, app.output)
+    emit({"key": key, "value": value}, app.output, pretty.configure_get)
 
 
 @configure.command("list")
@@ -278,7 +279,7 @@ def configure_list(app: App):
     data["token"] = config.mask_token(cred.get("token"))
     data["token_source"] = cred.get("source")
     data["mdx_home"] = str(config.mdx_home())
-    emit(data, app.output)
+    emit(data, app.output, pretty.configure_list)
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +323,7 @@ def auth_status(app: App):
         if err.exit_code != 3:
             raise
         valid = False
-    emit({"valid": valid, "profile": app.settings.profile, "token_source": c.token_source, **_token_times(app)}, app.output)
+    emit({"valid": valid, "profile": app.settings.profile, "token_source": c.token_source, **_token_times(app)}, app.output, pretty.auth_status)
     if not valid:
         ui.echo("Issue a new token on the mdx portal and run: mdx configure --token-only")
         sys.exit(3)
@@ -333,7 +334,7 @@ def auth_status(app: App):
 def auth_refresh(app: App):
     """Exchange the token for a new one (POST /api/refresh/)."""
     app.client.refresh()
-    emit({"refreshed": True, "saved": not app.settings.token_from_env, **_token_times(app)}, app.output)
+    emit({"refreshed": True, "saved": not app.settings.token_from_env, **_token_times(app)}, app.output, pretty.auth_refresh)
 
 
 @cli.group()
@@ -350,7 +351,7 @@ def project_list(app: App):
         pid, name = _project_label(p)
         rows.append({"id": pid, "name": name, "organization": p.get("organization"),
                      "default": pid == app.settings.project, "raw": p})
-    emit(rows, app.output, columns=("id", "name", "organization", "default"))
+    emit(rows, app.output, pretty.project_list, columns=("id", "name", "organization", "default"))
 
 
 @cli.group()
@@ -362,7 +363,7 @@ def catalog():
 @pass_app
 def catalog_list(app: App):
     """Templates available for deploy."""
-    emit(app.client.catalogs(app.project()), app.output, columns=("uuid", "name", "template_name", "os_name", "os_version", "gpu_required"))
+    emit(app.client.catalogs(app.project()), app.output, pretty.catalog_list, columns=("uuid", "name", "template_name", "os_name", "os_version", "gpu_required"))
 
 
 @cli.group("audit")
@@ -381,7 +382,7 @@ def audit_list(app: App, since, vm, limit):
         rows = audit.read(since, vm, limit)
     except ValueError as exc:
         raise UsageError(str(exc)) from exc
-    emit(rows, app.output, columns=("ts", "command", "vm_name", "owner", "result", "reason"))
+    emit(rows, app.output, pretty.audit_list, columns=("ts", "command", "vm_name", "owner", "result", "reason"))
 
 
 @cli.group()
@@ -409,6 +410,16 @@ def vm():
     """Virtual machines."""
 
 
+def _task_types(app: App, shown: list[dict[str, Any]]) -> dict[str, str]:
+    """Task UUID -> operation name, for VMs with running tasks. One extra request, only when needed."""
+    if not any(v["raw"].get("running_tasks") for v in shown):
+        return {}
+    try:
+        return {h["uuid"]: h["type"] for h in app.client.recent_project_history(app.project())}
+    except MdxError:
+        return {}  # the list is still useful without the names
+
+
 @vm.command("list")
 @click.option("--all", "show_all", is_flag=True, help="Show every VM in the project, not only yours.")
 @click.option("--status", type=click.Choice(VM_STATUSES))
@@ -424,14 +435,11 @@ def vm_list(app: App, show_all, status, name_prefix):
     if name_prefix:
         shown = [v for v in shown if v["name"].startswith(name_prefix)]
     data = {"summary": summary, "vms": shown}
-    emit(data, app.output, columns=VM_COLUMNS, rows_key="vms")
-    line = (f"Project: {summary['project_running']}/{summary['project_total']} running"
-            f" | Yours: {summary['mine_running']}/{summary['mine_total']} running")
+    emit(data, app.output, lambda d: pretty.vm_list(d, show_all, bool(status or name_prefix), _task_types(app, shown)), columns=VM_COLUMNS, rows_key="vms")
     if app.output == "table":
         click.echo()
-        click.echo(line)
-    elif app.output == "text":
-        ui.echo(line)
+        click.echo(f"Project: {summary['project_running']}/{summary['project_total']} running"
+                   f" | Yours: {summary['mine_running']}/{summary['mine_total']} running")
 
 
 @vm.command("describe")
@@ -446,7 +454,7 @@ def vm_describe(app: App, vm_ref):
     for key in ("os_type", "cpu", "memory", "gpu", "pack_type", "pack_num", "service_networks", "storage_networks", "hard_disks"):
         out[key] = detail.get(key) if isinstance(detail, dict) else None
     out["raw"] = detail
-    emit(out, app.output)
+    emit(out, app.output, pretty.vm_describe)
 
 
 @vm.command("history")
@@ -456,7 +464,7 @@ def vm_describe(app: App, vm_ref):
 def vm_history(app: App, vm_ref, limit):
     """Operation history of a VM."""
     v = app.resolve(vm_ref)
-    emit(app.client.vm_history(v["id"], limit), app.output, columns=("start_datetime", "end_datetime", "type", "user_name", "status"))
+    emit(app.client.vm_history(v["id"], limit), app.output, pretty.vm_history, columns=("start_datetime", "end_datetime", "type", "user_name", "status"))
 
 
 @vm.command("adopt")
@@ -473,7 +481,7 @@ def vm_adopt(app: App, vm_ref):
     app.registry().add(v["id"], v["name"], "adopt")
     audit.record(user=app.settings.user, profile=app.settings.profile, project=app.settings.project,
                  command="vm adopt", vm_id=v["id"], vm_name=v["name"], owner=v["owner"], result="ok", exit_code=0)
-    emit({"id": v["id"], "name": v["name"], "owner": "me", "owner_source": "registry"}, app.output)
+    emit({"id": v["id"], "name": v["name"], "owner": "me", "owner_source": "registry"}, app.output, pretty.vm_owner)
 
 
 @vm.command("disown")
@@ -485,7 +493,7 @@ def vm_disown(app: App, vm_ref):
     app.registry().exclude(v["id"], v["name"])
     audit.record(user=app.settings.user, profile=app.settings.profile, project=app.settings.project,
                  command="vm disown", vm_id=v["id"], vm_name=v["name"], owner=v["owner"], result="ok", exit_code=0)
-    emit({"id": v["id"], "name": v["name"], "owner": "excluded", "owner_source": None}, app.output)
+    emit({"id": v["id"], "name": v["name"], "owner": "excluded", "owner_source": None}, app.output, pretty.vm_owner)
 
 
 # ---------------------------------------------------------------------------
@@ -519,7 +527,7 @@ def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, tim
     v = app.resolve(vm_ref)
     if v["status"] in noop:
         emit({"id": v["id"], "name": v["name"], "action": action, "changed": False, "dry_run": dry_run,
-              "status_before": v["status"], "status_after": v["status"]}, app.output)
+              "status_before": v["status"], "status_after": v["status"]}, app.output, pretty.vm_action)
         return
     result = guarded_action(
         app.ctx(), level=W, action=action, vm=v, dry_run=dry_run, yes=yes, not_mine=not_mine, warning=warning,
@@ -530,7 +538,7 @@ def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, tim
             time.sleep(vms.POLL_INTERVAL)
         result["status_after"] = vms.wait_for(app.client, v["id"], targets, timeout)
     result.pop("response", None)
-    emit(result, app.output)
+    emit(result, app.output, pretty.vm_action)
 
 
 @vm.command("start")
@@ -634,11 +642,11 @@ def vm_deploy(app: App, spec_file, name, dry_run, yes, wait, timeout):
     if not spec.get("vm_name"):
         raise UsageError("vm_name is required (in the spec or with --name).")
     if not _confirm_create(app, "Deploy VM", spec, dry_run, yes, "vm deploy"):
-        emit({"action": "deploy", "name": spec["vm_name"], "changed": False, "dry_run": dry_run, "spec": spec}, app.output)
+        emit({"action": "deploy", "name": spec["vm_name"], "changed": False, "dry_run": dry_run, "spec": spec}, app.output, pretty.vm_action)
         return
     resp = app.client.deploy(spec)
     vm_id = _register_created(app, spec["vm_name"], "deploy", wait, timeout)
-    emit({"action": "deploy", "name": spec["vm_name"], "id": vm_id, "changed": True, "dry_run": False, "response": resp}, app.output)
+    emit({"action": "deploy", "name": spec["vm_name"], "id": vm_id, "changed": True, "dry_run": False, "response": resp}, app.output, pretty.vm_action)
 
 
 @vm.command("clone")
@@ -662,11 +670,11 @@ def vm_clone(app: App, vm_ref, name, spec_file, service_level, pack_type, pack_n
         if val is not None:
             spec[key] = val
     if not _confirm_create(app, f"Clone VM from {src['name']}", spec, dry_run, yes, "vm clone"):
-        emit({"action": "clone", "source": src["id"], "name": name, "changed": False, "dry_run": dry_run, "spec": spec}, app.output)
+        emit({"action": "clone", "source": src["id"], "name": name, "changed": False, "dry_run": dry_run, "spec": spec}, app.output, pretty.vm_action)
         return
     resp = app.client.clone(src["id"], spec)
     vm_id = _register_created(app, name, "clone", wait, timeout)
-    emit({"action": "clone", "source": src["id"], "name": name, "id": vm_id, "changed": True, "dry_run": False, "response": resp}, app.output)
+    emit({"action": "clone", "source": src["id"], "name": name, "id": vm_id, "changed": True, "dry_run": False, "response": resp}, app.output, pretty.vm_action)
 
 
 @vm.command("destroy")
@@ -682,7 +690,7 @@ def vm_destroy(app: App, vm_ref, dry_run, not_mine):
     if result.get("changed"):
         app.registry().forget(v["id"])
     result.pop("response", None)
-    emit(result, app.output)
+    emit(result, app.output, pretty.vm_action)
 
 
 if __name__ == "__main__":

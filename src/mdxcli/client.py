@@ -183,6 +183,9 @@ class MdxClient:
     def vm_history(self, vm_id: str, limit: int = 20) -> list[dict[str, Any]]:
         return _results(self.get(f"/api/history/vm/{vm_id}/", page=1, page_size=limit))
 
+    def recent_project_history(self, project: str) -> list[dict[str, Any]]:
+        return _results(self.get(f"/api/history/project/{project}/", page=1, page_size=PAGE_SIZE))
+
     def power_on(self, vm_id: str, service_level: str = "spot") -> Any:
         return self.post(f"/api/vm/{vm_id}/power_on/", {"service_level": service_level})
 

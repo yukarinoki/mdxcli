@@ -128,7 +128,13 @@ token_saved_at = "2026-12-04T13:00:00+09:00"
 
 既定は常に text。設定ファイルや環境変数では変えられない（誰の環境でも同じ結果になるようにするため）。
 
-- 指定なし（text）: 一覧はタブ区切りで 1 行に 1 件（`cut` や `awk` で扱いやすい形）。単体は 1 行に 1 項目の `項目: 値`。
+- 指定なし（text）: **人が読むための表示**。必要な情報だけに絞り、色を付ける。表示は予告なく変わることがあるので、スクリプトや AI は `--json` を使う。
+  - 緑は有効・稼働中・成功、黄は処理中・注意、赤は失敗・無効、薄い色は停止中や補足。
+  - 一覧は稼働中の VM を先に出す。`PowerON` は `Running`、`PowerOFF` と `Deallocated` は `Stopped` と表示する。
+  - 実行中の処理がある VM には `busy: OVF Export` のように処理の名前を出す。名前はプロジェクトの操作履歴（最新 100 件）から調べ、見つからなければ `busy` とだけ出す。API の進捗（`progress`）は長い処理で 50 のまま変わらないため出さない。
+  - 操作の名前は英語で出す（例: `OVFエクスポート` → `OVF Export`）。対応表にないものは API の値をそのまま出す。`--json` と `--table` は常に API の値のまま。
+  - UUID は、一覧では同名の VM があるときだけ出す。
+  - 端末以外への出力、`--no-color`、環境変数 `NO_COLOR` のときは色を付けない。
 - `--table`: 見出し付きの、桁をそろえた表。
 - `--json`: stdout に JSON を 1 つだけ出す。API の返り値（`raw`）も含む。
 
@@ -423,7 +429,15 @@ VM name prefix treated as yours [shindo-]:
 | `token_expires_at` | 有効期限。トークン（JWT）の `exp` から読む |
 | `token_remaining` | 残り時間（例: `2h 41m`）。切れていれば `expired` |
 
-時刻は `--json` では ISO 8601、それ以外では `2026-12-08 16:22` の形で出す。
+時刻は `--json` では ISO 8601、それ以外では `2026-12-08 16:22` の形で出す。text では次のように表示する。
+
+```
+✔ Token is valid
+  Expires  2026-12-08 16:22  2h 47m left
+  Saved    2026-12-08 13:22
+  Profile  default
+```
+
 無効なら、再発行の手順を stderr に出して終了コード 3 で終わる。
 
 #### `mdx auth refresh`（R 扱い）
@@ -465,7 +479,7 @@ JSON の出力:
 - `project_running` は `status == "PowerON"` の数。
 - 各 VM の、API が返すその他の項目は `raw` の下にそのまま入れる。
 - `--table` のときは表の下に `Project: 9/24 running | Yours: 1/3 running` と表示する。
-- text のときは stdout には VM の行だけを出し、同じ内容の summary は stderr に 1 行で出す（パイプで扱いやすくするため）。
+- text のときも一覧の下に台数と稼働数を出す。
 
 `status` の値: `PowerON` / `PowerOFF` / `Deallocated` / `Suspended` / `NotFound` / `Deploying` / `Detached`（API の値をそのまま使う）。
 停止した VM は、数分後に mdx が自動で `Deallocated` にする（履歴では「自動休止」）。
@@ -571,7 +585,8 @@ src/mdxcli/
   ownership.py       # owned.json と所有者の判定
   safety.py          # 安全レベルの判定、確認プロンプト、TTY の確認
   audit.py           # 監査ログ
-  output.py          # json / table / text の整形
+  output.py          # json / table の整形
+  pretty.py          # text（人向け）の表示
   errors.py          # 例外クラスと終了コードの対応
 tests/
 ```

@@ -66,6 +66,8 @@ class FakeMdx:
         if m and request.method == "GET":
             vm = self.vms.get(m.group(1))
             return httpx.Response(200, json=vm) if vm else httpx.Response(404)
+        if path == f"/api/history/project/{PROJECT}/":
+            return httpx.Response(200, json={"results": [{"uuid": "task-1", "type": "OVFエクスポート"}]})
         m = re.fullmatch(r"/api/history/vm/([^/]+)/", path)
         if m:
             return httpx.Response(200, json={"results": [{

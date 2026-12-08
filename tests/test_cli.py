@@ -272,9 +272,8 @@ def test_text_is_default_even_with_old_output_setting(fake, run, tmp_path):
     with open(tmp_path / "config.toml", "a") as fh:
         fh.write('output = "json"\n')
     r = run("vm", "list", json=False)
-    assert r.stdout.splitlines()[0] == f"{vm_uuid(1)}\tshindo-gpu01\tPowerON\tme\tprefix"
-    assert "2/6 running" in r.stderr
-    assert "name: shindo-gpu01" in run("vm", "describe", "shindo-gpu01", json=False).stdout.splitlines()
+    assert r.stdout.splitlines()[:2] == ["  ●  shindo-gpu01  Running", "  ○  shindo-old    Stopped"]
+    assert "2 of 6 running" in r.stdout
 
 
 def test_format_flags_work_before_and_after_the_command(fake, run):
@@ -326,7 +325,7 @@ def test_auth_status_shows_expiry_and_reads_old_key(fake, run, tmp_path):
     data = out(run("auth", "status"))
     assert data["token_saved_at"] == "2026-12-08T13:22:50+09:00"
     assert data["token_remaining"] == "2h 30m"
-    assert "token_saved_at: 2026-12-08 13:22" in run("auth", "status", json=False).stdout
+    assert "2h 30m left" in run("auth", "status", json=False).stdout
 
 
 def test_auth_status_expired(fake, run, tmp_path, monkeypatch):
@@ -336,3 +335,56 @@ def test_auth_status_expired(fake, run, tmp_path, monkeypatch):
     assert r.exit_code == 3
     assert out(r)["token_remaining"] == "expired"
     assert "--token-only" in r.stderr
+
+
+# ---- human output -------------------------------------------------------------------
+
+
+def test_human_output_of_every_kind_of_command(fake, run, interactive, tmp_path):
+    def text(*args, **kw):
+        r = run(*args, json=False, **kw)
+        assert r.exit_code == 0, r.output
+        return r.stdout
+
+    assert "Running" in text("vm", "describe", "shindo-gpu01")
+    assert "Start  someone@example.ac.jp" in text("vm", "history", "shindo-gpu01")
+    assert "Lab  (default)" in text("project", "list")
+    assert text("configure", "get", "user") == "shindo\n"
+    assert "Token" in text("configure", "list")
+    assert "No operations" in text("audit", "list")
+    assert "Token refreshed" in text("auth", "refresh")
+    assert "Dry run" in text("vm", "shutdown", "shindo-gpu01", "--dry-run")
+    assert "Shutdown finished" in text("vm", "shutdown", "shindo-gpu01", "--yes", "--wait")
+    assert "already stopped" in text("vm", "stop", "shindo-gpu01", "--yes")
+    assert "Start requested" in text("vm", "start", "shindo-gpu01", "--yes")
+    assert "Deletion requested" in text("vm", "destroy", "shindo-old", input="shindo-old\n")
+    assert "registered as yours" in text("vm", "adopt", "tanaka-off", input="y\n")
+    assert "no longer" in text("vm", "disown", "tanaka-off")
+    spec = tmp_path / "s.yaml"
+    spec.write_text("vm_name: shindo-new\n")
+    assert "vm_name: shindo-new" in text("vm", "deploy", "--spec", str(spec), "--dry-run")
+    assert "Creation requested" in text("vm", "deploy", "--spec", str(spec), "--yes")
+    assert "shindo-new" in text("audit", "list")
+
+
+def test_human_list_shows_id_only_for_duplicate_names(fake, run):
+    text = run("vm", "list", "--all", json=False).stdout
+    assert vm_uuid(5) in text and vm_uuid(6) in text
+    assert vm_uuid(3) not in text
+
+
+def test_human_list_without_own_vms_explains_next_step(fake, run):
+    run("configure", "set", "owner_prefix", "nobody-")
+    assert "mdx vm adopt" in run("vm", "list", json=False).stdout
+
+
+def test_human_list_names_the_running_task(fake, run):
+    history = ("GET", f"/api/history/project/{PROJECT}/")
+    run("vm", "list", json=False)
+    assert history not in fake.calls  # nothing is busy: no extra request
+    fake.vms[vm_uuid(2)]["running_tasks"] = [{"uuid": "task-1", "progress": 50}]
+    fake.vms[vm_uuid(1)]["running_tasks"] = [{"uuid": "not-in-history", "progress": 50}]
+    lines = run("vm", "list", json=False).stdout.splitlines()
+    assert lines[0].endswith("busy")
+    assert lines[1].endswith("busy: OVF Export")
+    assert fake.calls.count(history) == 1
