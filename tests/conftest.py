@@ -143,7 +143,7 @@ class FakeMdx:
             return httpx.Response(200, json={"results": [{
                 "type": "仮想マシン起動", "user_name": "someone@example.ac.jp",
                 "start_datetime": "2026-12-01 10:22:00", "status": self.task_status}]})
-        m = re.fullmatch(r"/api/vm/([^/]+)/(power_on|power_off|shutdown|reboot|destroy)/", path)
+        m = re.fullmatch(r"/api/vm/([^/]+)/(power_on|power_off|shutdown|reboot|destroy|deallocate)/", path)
         if m:
             vm = self.vms[m.group(1)]
             action = m.group(2)
@@ -151,6 +151,8 @@ class FakeMdx:
                 vm["status"] = "PowerON"
             elif action in ("power_off", "shutdown"):
                 vm["status"] = "PowerOFF"
+            elif action == "deallocate":
+                vm["status"] = "Deallocated"
             elif action == "destroy":
                 del self.vms[m.group(1)]
             return httpx.Response(202, json={"task_id": ["t1"]})

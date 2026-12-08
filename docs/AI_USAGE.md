@@ -42,8 +42,9 @@
 
 | コマンド | 手順 |
 |---|---|
-| `mdx vm start <vm>` | `--dry-run` → 確認 → `--yes --wait` |
+| `mdx vm start <vm>`（別名 `up`） | `--dry-run` → 確認 → `--yes --wait` |
 | `mdx vm shutdown <vm>` | 同上 |
+| `mdx vm deallocate <vm>`（別名 `down`） | 同上。計算資源を解放する（ディスクは残る）。稼働中ならシャットダウンも行われる |
 | `mdx vm reboot <vm>` | 同上 |
 | `mdx vm stop <vm>` | 利用者が明示的に強制停止を頼んだときだけ。同上 |
 | `mdx vm create --spec f.yaml` | AI からは `--spec` が必須（質問形式は人が端末で使うもの）。spec の中身を見せて確認 → `--yes --wait` |
@@ -71,7 +72,7 @@
 - `summary` は常にプロジェクト全体を数えた値（`--status` などの絞り込みの影響を受けない）。
 
 - `status`: `PowerON` / `PowerOFF` / `Deallocated` / `Suspended` / `NotFound` / `Deploying` / `Detached`
-  - `PowerOFF` と `Deallocated` はどちらも停止済み
+  - `PowerOFF` は電源が切れているだけで、CPU・GPU を確保したまま。`Deallocated`（休止）は解放済み。どちらもディスクは残っている。利用者に伝えるときは区別する
 - `owner`: `me`（自分）/ `unknown`（他人または不明）/ `excluded`（自分のものから外した）
   - **`unknown` と `excluded` は他人の VM として扱うこと。**
 

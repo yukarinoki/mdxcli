@@ -278,7 +278,7 @@ def test_text_is_default_even_with_old_output_setting(fake, run, tmp_path):
     with open(tmp_path / "config.toml", "a") as fh:
         fh.write('output = "json"\n')
     r = run("vm", "list", json=False)
-    assert r.stdout.splitlines()[:2] == ["  ●  shindo-gpu01  Running", "  ○  shindo-old    Stopped"]
+    assert r.stdout.splitlines()[:2] == ["  ●  shindo-gpu01  Running", "  ◐  shindo-old    Stopped"]
     assert "2 of 6 running" in r.stdout
 
 
@@ -895,3 +895,41 @@ def test_alias_given_before_the_first_login(fake, run, ssh_calls, ssh_home):
     assert out(run("vm", "alias", "shindo-gpu01", "train"))["ssh_command"] is None
     run("vm", "login", "train", input="\n\n")
     assert _real_ssh(f"ssh -F {ssh.ssh_config_path()} train", ssh_home)["hostname"] == "198.51.100.1"
+
+
+# ---- deallocate -----------------------------------------------------------------------
+
+
+def test_list_tells_stopped_from_deallocated(fake, run):
+    fake.vms[vm_uuid(4)]["status"] = "Deallocated"
+    text = run("vm", "list", "--all", json=False).stdout
+    assert "◐  shindo-old    Stopped" in text and "○  tanaka-off    Deallocated" in text
+    assert "2 of 6 running  (3 stopped, 1 deallocated)" in text
+    assert text.index("shindo-old") < text.index("tanaka-off")
+
+
+def test_deallocate_a_stopped_vm(fake, run):
+    hint = run("vm", "shutdown", "shindo-gpu01", "--yes", "--wait", json=False).stdout
+    assert "mdx vm deallocate shindo-gpu01" in hint
+    r = run("vm", "deallocate", "shindo-gpu01", "--yes", "--wait")
+    assert out(r)["status_after"] == "Deallocated"
+    assert out(run("vm", "deallocate", "shindo-gpu01", "--yes"))["changed"] is False
+
+
+def test_deallocate_a_running_vm_needs_a_human_if_it_would_be_forced_off(fake, run):
+    tools = fake.vms[vm_uuid(1)]["vmware_tools"] = {"status": "実行されていません"}
+    assert run("vm", "deallocate", "shindo-gpu01", "--yes").exit_code == 11
+    assert fake.mutations() == []
+    tools["status"] = "最新バージョンが実行されています"
+    assert run("vm", "deallocate", "shindo-gpu01", "--yes").exit_code == 0
+    assert run("vm", "deallocate", "tanaka-exp", "--yes").exit_code == 10
+
+
+def test_up_and_down_are_start_and_deallocate(fake, run):
+    r = run("vm", "up", "shindo-old", "--yes", "--wait")
+    assert (out(r)["action"], out(r)["status_after"]) == ("start", "PowerON")
+    fake.vms[vm_uuid(2)]["vmware_tools"] = {"status": "最新バージョンが実行されています"}
+    assert run("vm", "down", "shindo-old").exit_code == 11  # confirms like the original
+    r = run("vm", "down", "shindo-old", "--yes", "--wait")
+    assert (out(r)["action"], out(r)["status_after"]) == ("deallocate", "Deallocated")
+    assert run("vm", "down", "tanaka-exp", "--yes").exit_code == 10

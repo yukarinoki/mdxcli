@@ -17,7 +17,8 @@ from .errors import ApiError, AuthError, MdxError, NotFoundError
 TRANSPORT: httpx.BaseTransport | None = None
 
 VM_STATUSES = ("PowerON", "PowerOFF", "Deallocated", "Suspended", "NotFound", "Deploying", "Detached")
-# mdx moves a stopped VM to Deallocated by itself after a few minutes (自動休止).
+# PowerOFF still holds its CPUs and GPUs; Deallocated has released them. Both keep the disks.
+# mdx moves a stopped spot VM to Deallocated by itself after a few minutes (自動休止).
 OFF_STATUSES = ("PowerOFF", "Deallocated")
 PAGE_SIZE = 100  # the server caps page_size at 100
 
@@ -229,6 +230,10 @@ class MdxClient:
 
     def shutdown(self, vm_id: str) -> Any:
         return self.post(f"/api/vm/{vm_id}/shutdown/")
+
+    def deallocate(self, vm_id: str) -> Any:
+        """Also works on a running VM: mdx shuts it down first."""
+        return self.post(f"/api/vm/{vm_id}/deallocate/")
 
     def reboot(self, vm_id: str) -> Any:
         return self.post(f"/api/vm/{vm_id}/reboot/")

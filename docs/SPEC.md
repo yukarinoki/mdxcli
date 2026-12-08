@@ -137,7 +137,7 @@ token_saved_at = "2026-12-04T13:00:00+09:00"
 
 - 指定なし（text）: **人が読むための表示**。必要な情報だけに絞り、色を付ける。表示は予告なく変わることがあるので、スクリプトや AI は `--json` を使う。
   - 緑は有効・稼働中・成功、黄は処理中・注意、赤は失敗・無効、薄い色は停止中や補足。
-  - 一覧は稼働中の VM を先に出す。`PowerON` は `Running`、`PowerOFF` と `Deallocated` は `Stopped` と表示する。
+  - 一覧は稼働中の VM を先に出す。`PowerON` は `● Running`、`PowerOFF` は `◐ Stopped`、`Deallocated` は `○ Deallocated` と表示し、台数も分けて出す（計算資源を解放したかどうかが違うため）。
   - 実行中の処理がある VM には `busy: OVF Export` のように処理の名前を出す。名前はプロジェクトの操作履歴（最新 100 件）から調べ、見つからなければ `busy` とだけ出す。API の進捗（`progress`）は長い処理で 50 のまま変わらないため出さない。
   - 操作の名前は英語で出す（例: `OVFエクスポート` → `OVF Export`）。対応表にないものは API の値をそのまま出す。`--json` と `--table` は常に API の値のまま。
   - UUID は、一覧では同名の VM があるときだけ出す。
@@ -516,7 +516,14 @@ JSON の出力:
 - text のときも一覧の下に台数と稼働数を出す。
 
 `status` の値: `PowerON` / `PowerOFF` / `Deallocated` / `Suspended` / `NotFound` / `Deploying` / `Detached`（API の値をそのまま使う）。
-停止した VM は、数分後に mdx が自動で `Deallocated` にする（履歴では「自動休止」）。
+
+| `status` | 電源 | CPU・GPU | ディスク |
+|---|---|---|---|
+| `PowerON` | 入 | 使用中 | あり |
+| `PowerOFF` | 切 | **確保したまま** | あり |
+| `Deallocated`（休止） | 切 | **解放済み** | あり |
+
+停止したスポット VM は、数分後に mdx が自動で `Deallocated` にする（履歴では「自動休止」）。すぐ解放したいときは `mdx vm deallocate` を使う。
 
 #### `mdx vm describe <vm>`（R）
 API: `GET /api/vm/{vm_id}/`
@@ -548,6 +555,10 @@ API のレスポンスに `user_email` を加えて返す（`System` や一覧�
 {"id": "...", "name": "...", "action": "shutdown", "changed": true, "status_before": "PowerON", "status_after": "PowerOFF", "dry_run": false}
 ```
 
+`mdx vm up` は `start`、`mdx vm down` は `deallocate` の別名で、オプションも動作も同じ（監査ログと出力の `action` には元の名前が入る）。
+
+`deallocate` は計算資源だけを解放し、ディスクは残す。稼働中の VM にも使え、mdx が先にシャットダウンする。ただし VM の中で VMware Tools が動いていないと**強制停止**になるので、その場合は `--yes` を付けても人の確認を求める（端末でなければ終了コード 11）。
+
 `--wait` を付けないときは `status_after` を `null` にする（API は 202 を返すだけで、完了を待たないため）。
 
 | コマンド | API | レベル | `--wait` の目標 |
@@ -555,6 +566,7 @@ API のレスポンスに `user_email` を加えて返す（`System` や一覧�
 | `mdx vm start <vm> [--service-level spot\|guarantee]` | `POST /api/vm/{id}/power_on/` ボディ `{"service_level": "spot"}`（既定 spot） | W | `PowerON` |
 | `mdx vm shutdown <vm>` | `POST /api/vm/{id}/shutdown/` | W | `PowerOFF` か `Deallocated` |
 | `mdx vm stop <vm>` | `POST /api/vm/{id}/power_off/` | W | `PowerOFF` か `Deallocated` |
+| `mdx vm deallocate <vm>` | `POST /api/vm/{id}/deallocate/` | W | `Deallocated` |
 | `mdx vm reboot <vm>` | `POST /api/vm/{id}/reboot/` | W | `PowerON`（一度 status が変わったのを確認してから） |
 
 `--wait` は `GET /api/vm/{id}/` を 5 秒間隔で確認する。
@@ -713,6 +725,7 @@ tests/
 
 - [ ] 質問形式の create（偽の API でのテストのみ）と、GPU の VM の作成
 - [ ] `vm login` と `vm ssh-configure`（DNAT と ACL の削除は確認済み。作成と変更は偽の API でのテストのみ）
+- [ ] deallocate（偽の API でのテストのみ）
 - [ ] clone と destroy の実行（偽の API でのテスト、または dry-run のみ）
 - [ ] トークンの更新を何回も続けられるか（更新できる期間に上限があるか）
 - [ ] 操作履歴の「デプロイ」の実行者を、所有者の自動判定に使うか

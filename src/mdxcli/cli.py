@@ -689,6 +689,7 @@ POWER = {
         "This will force power off the VM. Unsaved data may be lost.",
         "Use `mdx vm shutdown` for a graceful shutdown.",
     ]),
+    "deallocate": ("deallocate", ("Deallocated",), ("Deallocated",), ["Releases the CPUs and GPUs. The disks and their data are kept."]),
     "reboot": ("reboot", ("PowerON",), (), []),
 }
 
@@ -706,6 +707,13 @@ def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, tim
         emit({"id": v["id"], "name": v["name"], "action": action, "changed": False, "dry_run": dry_run,
               "status_before": v["status"], "status_after": v["status"]}, app.output, pretty.vm_action)
         return
+    if action == "deallocate" and v["status"] == "PowerON":
+        tools = (app.client.vm_get(v["id"]).get("vmware_tools") or {}).get("status") or ""
+        if "実行されています" in tools:
+            warning = [*warning, "The VM is running. It will be shut down first."]
+        else:  # mdx can't shut it down cleanly, so a human has to decide
+            warning = [*warning, "VMware Tools is not running in this VM, so mdx will", "FORCE it off. Unsaved data may be lost."]
+            yes = False
     result = guarded_action(
         app.ctx(), level=W, action=action, vm=v, dry_run=dry_run, yes=yes, not_mine=not_mine, warning=warning,
         run=lambda: getattr(app.client, method)(v["id"], **api_kwargs),
@@ -744,6 +752,25 @@ def vm_shutdown(app: App, vm_ref, **kw):
 def vm_stop(app: App, vm_ref, **kw):
     """Force power off a VM."""
     _power(app, "stop", vm_ref, **kw)
+
+
+@vm.command("deallocate")
+@click.argument("vm_ref", metavar="VM")
+@_mutating_options
+@pass_app
+def vm_deallocate(app: App, vm_ref, **kw):
+    """Release the CPUs and GPUs of a VM, keeping its disks. Shuts it down if it is running."""
+    _power(app, "deallocate", vm_ref, **kw)
+
+
+def _add_alias(name: str, command: click.Command, help: str) -> None:
+    other = copy.copy(command)
+    other.help = help
+    vm.add_command(other, name)
+
+
+_add_alias("up", vm_start, "Same as `start`.")
+_add_alias("down", vm_deallocate, "Same as `deallocate`: shut down and release the CPUs and GPUs. The disks are kept.")
 
 
 @vm.command("reboot")

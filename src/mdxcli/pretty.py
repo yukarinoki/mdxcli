@@ -83,8 +83,10 @@ def _status(status: str | None) -> tuple[str, str, dict[str, Any]]:
     """(mark, label, style) of a VM status."""
     if status == "PowerON":
         return "●", "Running", {"fg": "green"}
-    if status in OFF_STATUSES:
-        return "○", "Stopped", {"dim": True}
+    if status == "PowerOFF":
+        return "◐", "Stopped", {"fg": "yellow"}  # still holds its CPUs and GPUs
+    if status == "Deallocated":
+        return "○", "Deallocated", {"dim": True}
     return "◌", status or "Unknown", {"fg": "yellow"}
 
 
@@ -253,7 +255,7 @@ def vm_list(d: Data, show_all: bool, filtered: bool, task_types: dict[str, str])
             click.echo(dim("  Register your own:   mdx vm adopt <VM>"))
     names = Counter(v["name"] for v in items)
     table = []
-    for v in sorted(items, key=lambda v: (v["status"] != "PowerON", v["status"] in OFF_STATUSES, v["name"])):
+    for v in sorted(items, key=lambda v: (v["status"] != "PowerON", v["status"] in OFF_STATUSES, v["status"] == "Deallocated", v["name"])):
         mark, label, st = _status(v["status"])
         tasks = v["raw"].get("running_tasks") or []
         table.append([
@@ -267,7 +269,8 @@ def vm_list(d: Data, show_all: bool, filtered: bool, task_types: dict[str, str])
         ])
     rows(table)
     click.echo()
-    click.echo(f"Project  {style(str(s['project_running']), fg='green', bold=True)} of {s['project_total']} running")
+    off = [f"{s['by_status'][k]} {_status(k)[1].lower()}" for k in OFF_STATUSES if s["by_status"].get(k)]
+    click.echo(f"Project  {style(str(s['project_running']), fg='green', bold=True)} of {s['project_total']} running" + (dim(f"  ({', '.join(off)})") if off else ""))
     click.echo(f"Yours    {style(str(s['mine_running']), fg='green', bold=True)} of {s['mine_total']} running")
 
 
@@ -333,7 +336,7 @@ def vm_owner(d: Data) -> None:
 
 
 REQUESTED = {"start": "Start", "shutdown": "Shutdown", "stop": "Force stop", "reboot": "Reboot",
-             "destroy": "Deletion", "create": "Creation", "clone": "Clone"}
+             "deallocate": "Deallocation", "destroy": "Deletion", "create": "Creation", "clone": "Clone"}
 
 
 def vm_action(d: Data) -> None:
@@ -346,6 +349,8 @@ def vm_action(d: Data) -> None:
             ok(f"{what} requested: {name}")
             if d["action"] != "destroy":
                 click.echo(dim(f"  Check the status:  mdx vm describe {d['name']}"))
+        if d.get("status_after") == "PowerOFF" and d["action"] in ("shutdown", "stop"):
+            click.echo(dim(f"  It still holds its CPUs and GPUs. To release them now:  mdx vm deallocate {d['name']}"))
         if d.get("login_user"):
             click.echo(dim(f"  Log in:  mdx vm login {d['name']}"))
     elif d.get("status_after"):

@@ -10,7 +10,8 @@ mdx vm alias shindo-gpu01 train   # 自分だけの名前を付ける
 mdx vm create          # 質問に答えて VM を作る
 mdx project points     # 残りポイントと残り時間
 mdx vm list            # 自分の VM ＋ プロジェクト全体の台数・稼働数
-mdx vm shutdown shindo-gpu01 --wait
+mdx vm up shindo-gpu01      # 起動
+mdx vm down shindo-gpu01    # 停止して CPU・GPU を解放（ディスクは残る）
 ```
 
 - 仕様書: [docs/SPEC.md](docs/SPEC.md)
