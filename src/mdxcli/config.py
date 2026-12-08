@@ -22,7 +22,7 @@ except ModuleNotFoundError:  # Python 3.10
 import tomli_w
 
 DEFAULT_ENDPOINT = "https://oprpl.mdx.jp"
-CONFIG_KEYS = ("endpoint", "project", "user", "owner_prefix", "refresh_below_min", "auto_refresh")
+CONFIG_KEYS = ("endpoint", "project", "user", "owner_prefix", "refresh_below_min", "auto_refresh", "ssh_config")
 
 
 def mdx_home() -> Path:
@@ -90,6 +90,7 @@ class Settings:
     refresh_below_min: int
     auto_refresh: bool
     token_from_env: bool
+    ssh_config: str = "~/.ssh/config"
 
 
 def load_settings(
@@ -120,6 +121,7 @@ def load_settings(
         refresh_below_min=int(conf.get("refresh_below_min", 120)),
         auto_refresh=bool(conf.get("auto_refresh", True)),
         token_from_env=bool(os.environ.get("MDX_TOKEN")),
+        ssh_config=conf.get("ssh_config", "~/.ssh/config"),
     )
 
 

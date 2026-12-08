@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from conftest import PROJECT, vm_uuid
 
 from mdxcli import audit
+from mdxcli import cli as cli_mod
 
 
 def out(result):
@@ -168,12 +171,13 @@ def test_disown_overrides_prefix(fake, run):
     assert run("vm", "shutdown", "shindo-gpu01", "--yes").exit_code == 10
 
 
-def test_deploy_registers_vm(fake, run, tmp_path):
+def test_create_registers_vm(fake, run, tmp_path):
     spec = tmp_path / "spec.yaml"
     spec.write_text("vm_name: anything-new\npack_type: cpu\n")
-    r = run("vm", "deploy", "--spec", str(spec), "--yes", "--wait")
+    r = run("vm", "create", "--spec", str(spec), "--yes", "--wait")
     assert r.exit_code == 0, r.output
     assert out(r)["id"] == vm_uuid(99)
+    assert out(r)["status_after"] == "PowerOFF"  # waited past Deploying
     data = out(run("vm", "list"))
     assert "anything-new" in {v["name"] for v in data["vms"]}
 
@@ -204,7 +208,7 @@ def test_api_get(fake, run):
 
 
 def test_configure_shows_api_enablement_help_and_saves(fake, run, interactive, tmp_path):
-    r = run("configure", input="tok\nshindo\nshindo-\n")
+    r = run("configure", input="tok\nshindo\nshindo-\n\nn\n")
     assert r.exit_code == 0, r.output
     assert "mdx-help@mdx.jp" in r.stderr
     assert "enable API access" in r.stderr
@@ -349,7 +353,7 @@ def test_human_output_of_every_kind_of_command(fake, run, interactive, tmp_path)
         return r.stdout
 
     assert "Running" in text("vm", "describe", "shindo-gpu01")
-    assert "Start  someone@example.ac.jp" in text("vm", "history", "shindo-gpu01")
+    assert "Start  tanaka@lab.example" in text("vm", "history", "shindo-gpu01")
     assert "Lab  (default)" in text("project", "list")
     assert text("configure", "get", "user") == "shindo\n"
     assert "Token" in text("configure", "list")
@@ -364,8 +368,8 @@ def test_human_output_of_every_kind_of_command(fake, run, interactive, tmp_path)
     assert "no longer" in text("vm", "disown", "tanaka-off")
     spec = tmp_path / "s.yaml"
     spec.write_text("vm_name: shindo-new\n")
-    assert "vm_name: shindo-new" in text("vm", "deploy", "--spec", str(spec), "--dry-run")
-    assert "Creation requested" in text("vm", "deploy", "--spec", str(spec), "--yes")
+    assert "vm_name: shindo-new" in text("vm", "create", "--spec", str(spec), "--dry-run")
+    assert "Creation requested" in text("vm", "create", "--spec", str(spec), "--yes")
     assert "shindo-new" in text("audit", "list")
 
 
@@ -417,15 +421,23 @@ def _save_token(fake, run, minutes):
     run("configure", "set", "token", "-", input=tok)
 
 
-def test_report_not_needed_refreshed_and_off(fake, run, monkeypatch, capsys):
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+def test_nothing_is_reported_unless_the_refresh_failed(fake, run, monkeypatch, capsys, flags):
+    refresh = ("POST", "/api/refresh/")
+    _save_token(fake, run, 150)  # not needed
+    code, _, stderr = _main(monkeypatch, capsys, "vm", "list", *flags)
+    assert code == 0 and stderr == "" and refresh not in fake.calls
+    _save_token(fake, run, 60)  # refreshed
+    assert _main(monkeypatch, capsys, "vm", "list", *flags)[2] == ""
+    assert fake.calls.count(refresh) == 1
+    run("configure", "set", "auto_refresh", "false")  # off
+    assert _main(monkeypatch, capsys, "vm", "list", *flags)[2] == ""
+
+
+def test_error_json_has_no_token_refresh_unless_it_failed(fake, run, monkeypatch, capsys):
     _save_token(fake, run, 150)
-    code, stdout, stderr = _main(monkeypatch, capsys, "vm", "list")
-    assert code == 0 and "Token refresh: not needed (2h 30m left)" in stderr
-    assert "Token refresh" not in stdout
-    _save_token(fake, run, 60)
-    assert "Token refresh: done" in _main(monkeypatch, capsys, "vm", "list")[2]
-    run("configure", "set", "auto_refresh", "false")
-    assert "Token refresh: off" in _main(monkeypatch, capsys, "vm", "list")[2]
+    code, _, stderr = _main(monkeypatch, capsys, "vm", "describe", "nope", "--json")
+    assert code == 4 and list(json.loads(stderr)) == ["error"]
 
 
 def test_failed_refresh_is_reported_but_command_succeeds(fake, run, monkeypatch, capsys):
@@ -455,3 +467,431 @@ def test_report_in_json_mode_keeps_both_streams_parseable(fake, run, monkeypatch
 
 def test_no_report_when_api_is_not_used(fake, monkeypatch, capsys):
     assert _main(monkeypatch, capsys, "configure", "list")[2] == ""
+
+
+def test_create_wait_reports_failed_creation(fake, run, tmp_path):
+    fake.deploy_fails = True
+    spec = tmp_path / "s.yaml"
+    spec.write_text("vm_name: shindo-new\n")
+    assert run("vm", "create", "--spec", str(spec), "--yes", "--wait").exit_code == 5
+
+
+def test_describe_while_ip_is_being_assigned(fake, run):
+    fake.vms[vm_uuid(1)]["service_networks"] = [{"ipv4_address": ["IPアドレスが割り当たるまで5分程度かかります。"]}]
+    assert "being assigned" in run("vm", "describe", "shindo-gpu01", json=False).stdout
+    fake.vms[vm_uuid(1)]["service_networks"] = [{"ipv4_address": ["10.0.0.1"]}]
+    assert "10.0.0.1" in run("vm", "describe", "shindo-gpu01", json=False).stdout
+
+
+# ---- users and points ---------------------------------------------------------------
+
+
+def test_project_users(fake, run):
+    users = out(run("project", "users"))
+    assert [(u["email"], u["admin"]) for u in users] == [("tanaka@lab.example", True), ("shindo@lab.example", False)]
+    assert "2 users" in run("project", "users", json=False).stdout
+
+
+def test_history_and_describe_show_emails(fake, run):
+    entry = out(run("vm", "history", "tanaka-exp"))[0]
+    assert (entry["user_name"], entry["user_email"]) == ("someone@example.ac.jp", "tanaka@lab.example")
+    d = out(run("vm", "describe", "tanaka-exp"))
+    assert d["created_by"] is None and d["last_operation"]["email"] == "tanaka@lab.example"
+    assert "Start by tanaka@lab.example" in run("vm", "describe", "tanaka-exp", json=False).stdout
+
+
+def test_ids_are_shown_when_the_user_list_is_unavailable(fake, run):
+    fake.users_ok = False
+    r = run("vm", "history", "tanaka-exp", json=False)
+    assert r.exit_code == 0 and "someone@example.ac.jp" in r.stdout
+    assert "Start by someone@example.ac.jp" in run("vm", "describe", "tanaka-exp", json=False).stdout
+
+
+def test_warning_for_other_peoples_vm_names_the_last_operator(fake, run, interactive):
+    r = run("vm", "shutdown", "tanaka-exp", "--i-know-this-is-not-mine", input="no\n")
+    assert "Start  by tanaka@lab.example" in r.stderr
+    assert fake.mutations() == []
+
+
+def test_project_points_counts_only_usable_ones(fake, run):
+    d = out(run("project", "points"))
+    assert (d["remaining"], d["purchased"], [p["id"] for p in d["points"]]) == (749.5, 1000, ["live"])
+    fake.max_page = 2  # every page is read
+    d = out(run("project", "points", "--all"))
+    assert d["remaining"] == 749.5 and len(d["points"]) == 3
+    assert "749.50 of 1,000 points" in run("project", "points", json=False).stdout
+    fake.points = fake.points[1:]
+    assert "No usable points left" in run("project", "points", json=False).stdout
+
+
+def test_project_points_estimates_the_time_left(fake, run):
+    d = out(run("project", "points"))
+    # 2 GPU packs running, 20 CPU packs running + 10 reserved, 800 GB of disk
+    assert [d["rate"][k]["per_hour"] for k in ("gpu", "cpu", "disk")] == [100, 3, 1]
+    assert d["rate"]["per_hour"] == 104 and d["expires_unused"] is False
+    assert d["runs_out_at"] == "2026-12-08 22:12"  # 749.5 / 104 hours after the last update
+    assert "104.00 points/hour" in run("project", "points", json=False).stdout
+
+
+@pytest.mark.parametrize("resources", [None, {"type": "専有", "disk_size": {"used": 1, "unused": 0}}])
+def test_project_points_without_an_estimate(fake, run, resources):
+    fake.resources = resources
+    r = run("project", "points")
+    assert r.exit_code == 0 and out(r)["remaining"] == 749.5 and out(r)["rate"] is None
+    text = run("project", "points", json=False)
+    assert text.exit_code == 0 and "Time left" not in text.stdout
+
+
+def test_points_that_expire_first_are_used_first():
+    from mdxcli import points
+
+    start = points.parse("2026-12-01 00:00")
+    early = {"remaining": 1000, "expires_at": "2026-12-02 00:00:00"}
+    late = {"remaining": 100, "expires_at": "2027-03-31 23:59:59"}
+    # 10/hour: 240 used and 760 lost by 12-02, then 10 more hours
+    assert points.runs_out([late, early], 10, start) == (points.parse("2026-12-02 10:00"), True)
+    assert points.runs_out([late], 0, start) == (points.parse("2027-03-31 23:59:59"), True)
+
+
+# ---- vm create (questions) -----------------------------------------------------------
+
+
+@pytest.fixture
+def ssh_home(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True, exist_ok=True)
+    (home / ".ssh" / "id_ed25519.pub").write_text("ssh-ed25519 AAAA me@host\n")
+    (home / ".ssh" / "id_ed25519").write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def test_create_asks_and_defaults_are_enough(fake, run, interactive, ssh_home):
+    # name, then Enter for: OS, type, cores, disk, key, start; y to confirm
+    r = run("vm", "create", input="test\n\n\n\n\n\n\ny\n", json=False)
+    assert r.exit_code == 0, r.output
+    assert fake.deployed == {
+        "vm_name": "shindo-test", "project": PROJECT, "catalog": "c-24", "template_name": "t-24", "os_type": "Linux",
+        "pack_type": "cpu", "pack_num": 4, "disk_size": 40, "storage_network": "portgroup", "service_level": "spot",
+        "network_adapters": [{"adapter_number": 1, "segment": "seg-1"}], "shared_key": "ssh-ed25519 AAAA me@host",
+        "power_on": True, "nvlink": False}
+    assert "0.4 points/hour" in r.stderr and "mdx vm login shindo-test" in r.stdout
+    assert "Creation finished" in r.stdout  # waits by default
+
+
+def test_create_asks_again_after_a_wrong_answer(fake, run, interactive, ssh_home):
+    # taken name, several VMs at once, ok / OS 1 / GPU / 9 is too many, 2 / disk over the 100 GB left, 100 /
+    # another key file: the private key is refused, then the public one / don't start / confirm
+    r = run("vm", "create", input="gpu01\nx-[1-3]\ntrain\n1\n2\n9\n2\n101\n100\n2\n~/.ssh/id_ed25519\n~/.ssh/id_ed25519.pub\nn\ny\n")
+    assert r.exit_code == 0, r.output
+    d = fake.deployed
+    assert (d["vm_name"], d["catalog"], d["pack_type"], d["pack_num"], d["disk_size"], d["power_on"]) == ("shindo-train", "c-22", "gpu", 2, 100, False)
+    assert d["shared_key"].startswith("ssh-ed25519")
+    assert "already exists" in r.stderr and "PRIVATE key" in r.stderr
+
+
+def test_create_changes_nothing_when_declined_or_dry_run(fake, run, interactive, ssh_home):
+    assert run("vm", "create", input="test\n\n\n\n\n\n\nn\n").exit_code == 0
+    assert run("vm", "create", "--name", "test", "--dry-run", input="\n\n\n\n\n\n").exit_code == 0
+    assert fake.mutations() == []
+
+
+def test_create_needs_a_spec_without_a_terminal(fake, run):
+    r = run("vm", "create", "--yes")
+    assert r.exit_code == 2 and "--spec" in r.exception.message
+    assert fake.mutations() == []
+
+
+def test_deploy_still_works_but_is_hidden(fake, run, tmp_path):
+    spec = tmp_path / "spec.yaml"
+    spec.write_text("vm_name: shindo-new\n")
+    assert run("vm", "deploy", "--spec", str(spec), "--yes").exit_code == 0
+    assert "deploy" not in run("vm", "--help", json=False).stdout
+
+
+# ---- ssh ------------------------------------------------------------------------------
+
+import subprocess  # noqa: E402
+
+from mdxcli import ssh  # noqa: E402
+
+OWN_CONFIG = "# mine\nHost *\n    ServerAliveInterval 30\n\nHost web\n    HostName 192.0.2.7\n"
+
+
+@pytest.fixture
+def ssh_calls(monkeypatch, interactive, ssh_home):
+    """A human whose ssh is recorded instead of run. Hosts in `up` answer."""
+    calls = []
+    calls_up = {"198.51.100.1"}
+    monkeypatch.setattr(ssh, "reachable", lambda host, port=22, timeout=5: host in calls_up)
+    monkeypatch.setattr(cli_mod.subprocess, "call", lambda args: calls.append(args) or 0)
+    return calls, calls_up
+
+
+def _state():
+    return ssh.load()[vm_uuid(1)]
+
+
+def test_login_sets_up_dnat_and_acl_for_my_ip_only(fake, run, ssh_calls):
+    calls, _ = ssh_calls
+    r = run("vm", "login", "shindo-gpu01", input="\n\n")  # user, key
+    assert r.exit_code == 0, r.output
+    assert (fake.dnats[-1]["pool_address"], fake.dnats[-1]["dst_address"]) == ("198.51.100.1", "10.0.0.1")
+    rule = fake.acls[-1]
+    assert (rule["src_address"], rule["src_mask"], rule["dst_address"], rule["dst_mask"], rule["dst_port"]) == ("203.0.113.5", "32", "10.0.0.1", "32", "22")
+    assert len(calls) == 1 and "HostName=198.51.100.1" in calls[0] and "User=mdx-user01" in calls[0]
+    assert [e["command"] for e in audit.read()] == ["dnat create", "acl create"]
+    before = len(fake.mutations())
+    assert run("vm", "login", "shindo-gpu01").exit_code == 0  # the second time: straight to ssh
+    assert len(calls) == 2 and len(fake.mutations()) == before
+
+
+def test_login_starts_a_stopped_vm_without_asking(fake, run, ssh_calls):
+    fake.vms[vm_uuid(1)]["status"] = "Deallocated"
+    r = run("vm", "login", "shindo-gpu01", input="\n\n")
+    assert r.exit_code == 0, r.output
+    assert "Continue?" not in r.stderr and "Open SSH to the internet" in r.stderr  # but says what it does
+    assert fake.vms[vm_uuid(1)]["status"] == "PowerON" and len(ssh_calls[0]) == 1
+
+
+def test_login_never_changes_other_peoples_vms(fake, run, ssh_calls):
+    assert run("vm", "login", "tanaka-exp").exit_code == 10
+    assert fake.mutations() == []
+
+
+def test_ssh_configure_declined_changes_nothing(fake, run, ssh_calls):
+    assert run("vm", "ssh-configure", "shindo-gpu01", input="\n\nn\n").exit_code == 1
+    assert fake.mutations() == [] and ssh_calls[0] == [] and ssh.load() == {}
+
+
+def test_ssh_setup_is_refused_for_other_peoples_vms_and_without_a_human(fake, run, ssh_home):
+    assert run("vm", "ssh-configure", "tanaka-exp").exit_code == 10
+    assert run("vm", "ssh-configure", "shindo-gpu01").exit_code == 11
+    assert run("vm", "login", "shindo-gpu01").exit_code == 11
+    r = run("vm", "ssh-configure", "shindo-gpu01", "--dry-run")
+    assert r.exit_code == 0 and out(r)["open_to"] == "203.0.113.5/32"
+    assert fake.mutations() == [] and ssh.load() == {}
+
+
+def test_no_acl_rule_when_ssh_is_already_open_to_anyone(fake, run, ssh_calls):
+    fake.acls[0].update(dst_address="10.0.0.0", dst_mask="24", dst_port="8000,20-25")
+    r = run("vm", "login", "shindo-gpu01", input="\n\n")
+    assert r.exit_code == 0, r.output
+    assert len(fake.acls) == 1 and "ANYONE" in r.stderr
+
+
+def test_my_ip_changed_replaces_only_my_rule(fake, run, ssh_calls, monkeypatch):
+    run("vm", "login", "shindo-gpu01", input="\n\n")
+    monkeypatch.setattr(ssh, "my_ip", lambda: "203.0.113.77")
+    ssh_calls[1].clear()  # no answer from the new place ...
+    real = ssh.apply
+    monkeypatch.setattr(ssh, "apply", lambda *a: (real(*a), ssh_calls[1].add("198.51.100.1")))  # ... until the rule is there
+    r = run("vm", "login", "shindo-gpu01")
+    assert r.exit_code == 0, r.output
+    assert [a["src_address"] for a in fake.acls] == ["0.0.0.0", "203.0.113.77"]
+    assert [a["uuid"] for a in _state()["acls"]] == [fake.acls[-1]["uuid"]]
+
+
+def test_vm_got_another_private_ip(fake, run, ssh_calls):
+    run("vm", "login", "shindo-gpu01", input="\n\n")
+    fake.vms[vm_uuid(1)]["service_networks"][0]["ipv4_address"] = ["10.0.0.50"]
+    r = run("vm", "ssh-configure", "shindo-gpu01", input="y\nn\n")
+    assert r.exit_code == 0, r.output
+    assert len(fake.dnats) == 2 and fake.dnats[-1]["dst_address"] == "10.0.0.50"
+    assert [a["dst_address"] for a in fake.acls] == ["10.0.0.3", "10.0.0.50"]
+
+
+def test_no_free_global_ip(fake, run, ssh_calls):
+    fake.free_ips = []
+    r = run("vm", "login", "shindo-gpu01", input="\n\n")
+    assert r.exit_code == 2 and "No free global IP" in r.exception.message
+    assert fake.mutations() == []
+
+
+def test_failed_network_change_is_reported_and_can_be_cleaned_up(fake, run, ssh_calls):
+    fake.net_status = "Failed"
+    r = run("vm", "login", "shindo-gpu01", input="\n\n")
+    assert r.exit_code == 5 and "boom" in r.exception.message and ssh_calls[0] == []
+    assert _state()["dnat"]["pool_address"] == "198.51.100.1"
+
+
+def test_remove_and_destroy_return_at_once_and_touch_only_what_mdx_made(fake, run, ssh_calls):
+    others = (fake.dnats[:], fake.acls[:])
+    run("vm", "login", "shindo-gpu01", input="\n\n")
+    fake.net_status = "Running"  # never finishes: waiting for it would hang
+    assert run("vm", "ssh-configure", "shindo-gpu01", "--remove", input="y\n").exit_code == 0
+    assert (fake.dnats, fake.acls) == others and ssh.load() == {}
+
+    fake.net_status, fake.free_ips = "Completed", ["198.51.100.1"]
+    run("vm", "login", "shindo-gpu01", input="\n\n")
+    fake.net_status = "Running"
+    run("vm", "stop", "shindo-gpu01", "--yes")
+    assert run("vm", "destroy", "shindo-gpu01", input="shindo-gpu01\n").exit_code == 0
+    assert (fake.dnats, fake.acls) == others and ssh.load() == {}
+
+
+def test_dnat_that_now_points_elsewhere_is_left_alone(fake, run, ssh_calls):
+    run("vm", "login", "shindo-gpu01", input="\n\n")
+    fake.dnats[-1]["dst_address"] = "10.0.0.4"  # reused by someone on the portal
+    run("vm", "ssh-configure", "shindo-gpu01", "--remove", input="y\n")
+    assert fake.dnats[-1]["dst_address"] == "10.0.0.4"
+
+
+def test_login_uses_a_hand_written_host(fake, run, ssh_calls, ssh_home):
+    (ssh_home / ".ssh" / "config").write_text("Host shindo-gpu01\n    HostName 198.51.100.1\n")
+    assert run("vm", "login", "shindo-gpu01").exit_code == 0
+    assert ssh_calls[0][0][-1] == "shindo-gpu01" and fake.mutations() == []
+
+
+def test_include_keeps_the_users_ssh_config_working(fake, run, ssh_calls, ssh_home):
+    conf = ssh_home / ".ssh" / "config"
+    conf.write_text(OWN_CONFIG)
+    conf.chmod(0o600)
+    r = run("vm", "ssh-configure", "shindo-gpu01", input="\n\ny\ny\n")  # user, key, continue, add the line
+    assert r.exit_code == 0, r.output
+    assert out(r)["command"] == "ssh shindo-gpu01"
+    assert conf.read_text().endswith(OWN_CONFIG) and conf.stat().st_mode & 0o777 == 0o600
+    assert (ssh_home / ".ssh" / "config.before-mdxcli").read_text() == OWN_CONFIG
+
+    def real_ssh(host):
+        text = subprocess.run(["ssh", "-G", "-F", str(conf), host], capture_output=True, text=True, check=True).stdout
+        return dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
+
+    ours, web = real_ssh("shindo-gpu01"), real_ssh("web")
+    assert (ours["hostname"], ours["user"], ours["hostkeyalias"]) == ("198.51.100.1", "mdx-user01", f"mdx-{vm_uuid(1)}")
+    assert (web["hostname"], web["serveraliveinterval"]) == ("192.0.2.7", "30") and "hostkeyalias" not in web
+    size = conf.stat().st_size
+    run("vm", "ssh-configure", "shindo-gpu01")
+    assert conf.stat().st_size == size  # added only once
+
+
+def test_configure_asks_before_adding_the_include(fake, run, interactive, tmp_path):
+    conf = tmp_path / "home" / ".ssh" / "config"
+    run("configure", input="tok\nshindo\nshindo-\n\nn\n")
+    assert not conf.exists()
+    assert run("configure", input="tok\nshindo\nshindo-\n\ny\n").exit_code == 0
+    assert ssh.has_include(conf) and 'ssh_config = "~/.ssh/config"' in (tmp_path / "config.toml").read_text()
+
+
+def test_include_inside_a_host_block_does_not_count(fake, tmp_path):
+    conf = tmp_path / "c"
+    conf.write_text(f"Host web\n    {ssh.include_line()}\n")
+    assert not ssh.has_include(conf)
+    conf.write_text(f"{ssh.include_line()}\nHost web\n")
+    assert ssh.has_include(conf)
+
+
+def test_dnat_and_acl_are_sent_before_waiting(fake, run, ssh_calls):
+    run("vm", "login", "shindo-gpu01", input="\n\n")
+    sent = [i for i, c in enumerate(fake.calls) if c[0] == "POST"]
+    polls = [i for i, c in enumerate(fake.calls) if c[1] == f"/api/history/project/{PROJECT}/"]
+    assert len(sent) == 2 and not any(sent[0] < i < sent[1] for i in polls)
+
+
+def test_second_login_after_a_stop_does_not_wait_for_the_ip(fake, run, ssh_calls, monkeypatch):
+    calls, up = ssh_calls
+    run("vm", "login", "shindo-gpu01", input="\n\n")
+    v = fake.vms[vm_uuid(1)]
+    v["status"], v["service_networks"][0]["ipv4_address"] = "Deallocated", ["takes about 5 minutes"]
+    monkeypatch.setattr(ssh, "reachable", lambda host, port=22, timeout=5: v["status"] == "PowerON")
+    before = len(fake.dnats)
+    assert run("vm", "login", "shindo-gpu01").exit_code == 0
+    assert len(calls) == 2 and len(fake.dnats) == before
+
+
+# ---- alias ----------------------------------------------------------------------------
+
+
+def test_alias_works_wherever_a_vm_name_does(fake, run, ssh_calls):
+    assert run("vm", "alias", "shindo-gpu01", "train").exit_code == 0
+    assert out(run("vm", "describe", "train"))["id"] == vm_uuid(1)
+    assert out(run("vm", "alias")) == [{"alias": "train", "name": "shindo-gpu01", "id": vm_uuid(1)}]
+    assert "shindo-gpu01  train  Running" in run("vm", "list", json=False).stdout
+    assert run("vm", "login", "train", input="\n\n").exit_code == 0
+    assert "Host train shindo-gpu01\n" in ssh.ssh_config_path().read_text()
+    run("vm", "alias", "train", "big")  # one alias per VM
+    assert run("vm", "describe", "train").exit_code == 4
+    assert "Host big shindo-gpu01\n" in ssh.ssh_config_path().read_text()
+    run("vm", "alias", "big", "--remove")
+    assert run("vm", "describe", "big").exit_code == 4
+    assert "Host shindo-gpu01\n" in ssh.ssh_config_path().read_text()
+
+
+def test_alias_can_not_hide_another_vm_or_host(fake, run, ssh_home):
+    (ssh_home / ".ssh" / "config").write_text(OWN_CONFIG)
+    for bad in ("tanaka-exp", "web", "a b", "*", vm_uuid(3)):
+        assert run("vm", "alias", "shindo-gpu01", bad).exit_code == 2, bad
+    assert run("vm", "alias", "tanaka-exp", "mine").exit_code == 10
+    assert run("vm", "alias", "shindo-gpu01", "x").exit_code == 0
+    assert run("vm", "alias", "shindo-old", "x").exit_code == 2
+    fake.vms[vm_uuid(3)]["name"] = "x"  # someone creates a VM with that name later
+    assert run("vm", "shutdown", "x", "--yes").exit_code == 2
+    assert fake.mutations() == []
+
+
+def test_destroy_by_alias_still_needs_the_real_name(fake, run, interactive):
+    run("vm", "alias", "shindo-old", "old")
+    run("vm", "destroy", "old", input="old\n")
+    assert vm_uuid(2) in fake.vms
+    assert run("vm", "destroy", "old", input="shindo-old\n").exit_code == 0
+    assert vm_uuid(2) not in fake.vms and out(run("vm", "alias")) == []
+
+
+# ---- spinner --------------------------------------------------------------------------
+
+
+def test_spinner_moves_on_a_terminal_and_is_silent_elsewhere(monkeypatch, capsys):
+    import io
+    import time
+
+    from mdxcli import ui
+
+    with ui.Spinner("Working", keep=True) as sp:
+        sp.note("20%")
+    assert capsys.readouterr().err == ""
+
+    class Tty(io.StringIO):
+        encoding = "utf-8"
+
+        def isatty(self):
+            return True
+
+    tty = Tty()
+    monkeypatch.setattr("sys.stderr", tty)
+    with ui.Spinner("Working", keep=True) as sp:
+        sp.note("20%")
+        time.sleep(0.35)
+    text = tty.getvalue()
+    assert "⠋" in text and "⠙" in text and "20%" in text and "✔" in text.splitlines()[-1]
+
+
+def _real_ssh(command, home):
+    """What the real ssh makes of a command that mdx printed."""
+    args = [a.replace("~", str(home), 1) if a.startswith("~/") else a for a in command.split()]
+    text = subprocess.run([args[0], "-G", *args[1:]], capture_output=True, text=True, check=True).stdout
+    return dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
+
+
+def test_login_and_alias_show_an_ssh_command_that_works(fake, run, ssh_calls, ssh_home):
+    r = run("vm", "login", "shindo-gpu01", input="\n\n")
+    shown = [line.split("Same as:")[1].strip() for line in r.stderr.splitlines() if "Same as:" in line]
+    assert len(shown) == 1 and shown[0].startswith("ssh -F ")  # no Include yet
+    assert _real_ssh(shown[0], ssh_home)["hostname"] == "198.51.100.1"
+
+    # alias given after the login
+    command = out(run("vm", "alias", "shindo-gpu01", "train"))["ssh_command"]
+    assert command.endswith(" train") and _real_ssh(command, ssh_home)["hostname"] == "198.51.100.1"
+    assert command in run("vm", "login", "train").stderr
+
+    conf = ssh_home / ".ssh" / "config"
+    conf.write_text(OWN_CONFIG)
+    ssh.add_include(conf)
+    assert "Same as:  ssh train\n" in run("vm", "login", "train").stderr
+    for name in ("train", "shindo-gpu01"):
+        assert _real_ssh(f"ssh -F {conf} {name}", ssh_home)["hostname"] == "198.51.100.1"
+
+
+def test_alias_given_before_the_first_login(fake, run, ssh_calls, ssh_home):
+    assert out(run("vm", "alias", "shindo-gpu01", "train"))["ssh_command"] is None
+    run("vm", "login", "train", input="\n\n")
+    assert _real_ssh(f"ssh -F {ssh.ssh_config_path()} train", ssh_home)["hostname"] == "198.51.100.1"

@@ -69,6 +69,7 @@ user = "shindo"                                    # 自分の識別名（監査
 owner_prefix = "shindo-"                           # この接頭辞で始まる VM は自分のものとみなす（研究室の規約: `<ユーザー名>-`）。空文字なら無効
 refresh_below_min = 120                            # 残りがこの分数以下になったらトークンを更新する
 auto_refresh = true                                # false にすると自動では更新しない
+ssh_config = "~/.ssh/config"                       # Include を足す SSH の設定ファイル
 
 [profile.taura-lab]
 project = "..."
@@ -100,16 +101,9 @@ token_saved_at = "2026-12-04T13:00:00+09:00"
   - 更新するのはコマンドを実行したときだけ。裏で延ばし続けることはしない。
   - 更新に失敗しても、今のトークンのままコマンドを続ける。コマンドが成功すれば終了コードは 0 のまま。
   - `auto_refresh = false` のときは、401 が返っても更新しない。
-- API を使ったコマンドの最後に、更新の結果を **stderr** に出す（stdout の結果には混ざらない）。
-
-  | `status` | text の表示 | 意味 |
-  |---|---|---|
-  | `not_needed` | `Token refresh: not needed (2h 35m left)` | 残りが十分あり、更新しなかった |
-  | `refreshed` | `✔ Token refresh: done (2h 59m left)` | 更新して保存した |
-  | `failed` | `✘ Token refresh: failed (1h 20m left)` と理由 | 更新に失敗した |
-  | `disabled` | `Token refresh: off (2h 35m left)` | 自動更新を止めている |
-
-  `--json` のときは `{"token_refresh": {"status", "error", "token_expires_at", "token_remaining"}}` を 1 行で出す。コマンドがエラーになったときは、エラーの JSON に `token_refresh` を含めて 1 つにまとめる。
+- 更新の結果は、**失敗したときだけ** stderr に出す。更新した、更新が不要だった、自動更新を止めている、のときは何も出さない（残り時間は `mdx auth status` で見る）。
+  - text: `✘ Token refresh: failed (1h 20m left)` と理由。
+  - `--json`: `{"token_refresh": {"status": "failed", "error", "token_expires_at", "token_remaining"}}` を 1 行で出す。コマンドもエラーになったときは、エラーの JSON に `token_refresh` を含めて 1 つにまとめる。
 - API が 401 を返したら、1 回だけ更新してから再試行する。それでも 401 なら終了コード 3（認証エラー）で終わり、「ポータルでトークンを再発行して `mdx configure` してください」と案内する。
 - `credentials.toml` には `.lock` で排他ロック（`fcntl.flock`）を取ってから書き込む。一時ファイルに書いてから rename する。複数のコマンドを同時に実行しても壊れないようにするため。
 
@@ -215,7 +209,7 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
   "projects": {
     "<project_id>": {
       "owned": {
-        "<vm_uuid>": {"name": "shindo-gpu01", "source": "deploy", "added_at": "2026-12-04T13:00:00+09:00"}
+        "<vm_uuid>": {"name": "shindo-gpu01", "source": "create", "added_at": "2026-12-04T13:00:00+09:00"}
       },
       "excluded": {
         "<vm_uuid>": {"name": "shindo-shared", "added_at": "..."}
@@ -225,7 +219,7 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
 }
 ```
 
-- `source` には `deploy` / `clone` / `adopt` のいずれかが入る。
+- `source` には `create`（以前は `deploy`）/ `clone` / `adopt` のいずれかが入る。
 - 記録のキーは UUID にする（VM 名は変わりうるため。名前は表示用）。
 - 書き込みは `credentials.toml` と同じく、ロックを取ってから一時ファイル経由で行う。
 - このファイルは手元にしかない。別の PC から操作する場合は、そこで `adopt` し直すか、ファイルをコピーする。
@@ -240,7 +234,7 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
 |---|---|---|---|
 | R（読み取り） | list, describe, history, catalog, project, auth status | 実行する | 実行する |
 | W（変更） | start, shutdown, stop, reboot | 確認してから実行。`--yes` で確認を省略 | **拒否**（終了コード 10）。§5.3 の手順でだけ実行できる |
-| C（作成） | deploy, clone | 確認してから実行。`--yes` で確認を省略 | —（新しい VM は自動で `me` として登録する） |
+| C（作成） | create, clone | 確認してから実行。`--yes` で確認を省略 | —（新しい VM は自動で `me` として登録する） |
 | D（削除） | destroy | **VM 名を手で入力する確認が必須**。`--yes` は効かない。端末でなければ終了コード 11 | **拒否**（終了コード 10）。§5.3 の手順でだけ実行できる |
 
 ### 5.2 追加の安全チェック
@@ -463,6 +457,33 @@ API: `GET /api/project/assigned/`
 API は機関ごとに `projects` をまとめて返すので、プロジェクト単位に展開する。
 出力の各要素: `id`, `name`, `organization`, `default`, `raw`
 
+#### `mdx project users`（R）
+API: `GET /api/user/project/{project_id}/`（全ページ）
+出力の各要素: `id`（履歴の `user_name` と同じ値）, `email`, `admin`, `locked`, `auth`。本名は API にない。
+
+メールアドレスは個人情報なので、実行のたびに取得し、手元のファイルや監査ログには保存しない。
+
+#### `mdx project points [--all]`（R）
+API: `GET /api/project/{project_id}/point/`（`count` はあるが `next` はない）
+出力: `remaining`, `purchased`, `updated_at`（最終集計）, `rate`, `runs_out_at`, `hours_left`, `expires_unused`, `points`（`id`, `purchased`, `used`, `remaining`, `expires_at`, `usable`）
+`remaining` と `purchased` は、残りがあって期限内のものだけの合計。`points` も既定ではそれだけを出し、`--all` で全件を出す。
+
+**残り時間の見積もり**（`points.py`）: 今の使い方が続いた場合に、ポイントがなくなる日時と残り時間。
+
+| 資源 | 単価（2026 年度） | 数え方 |
+|---|---|---|
+| CPU パック | 0.1 ポイント/時間 | 稼働中の VM のパック数 + 起動保証用の予約分 |
+| GPU パック | 50 ポイント/時間 | 同上 |
+| 仮想ディスク | 0.03 ポイント/GB/日 | プロジェクトへの**割り当て量**（実際の使用量や VM の数ではない） |
+
+- 単価は API から取れないので、[公式の料金表](https://mdx.jp/mdx1/p/guide/charge)の値をコードに書いている。年度が変わったら見直す。
+- 割り当て量は `GET /api/project/{project_id}/overview/resource/`、パック数は稼働中の VM の詳細から取る。
+- 期限の早いポイントから使う。使い切る前に期限が来る分があれば `expires_unused` を `true` にする。
+- 高速内部ストレージ（0.03 ポイント/GB/日）は、割り当て量を取る API が見つかっていないので**含まない**。
+- ノード専有プロジェクトは料金の仕組みが違うので見積もらない。見積もれないときは `rate` などを `null` にし、残りポイントだけを出す。
+
+`users` と `points` の API は、ポータルの画面が使っているもの。公式の資料では確認できていないので、予告なく変わる可能性がある。
+
 ### 7.3 vm（v1: 読み取り）
 
 #### `mdx vm list [--all] [--status STATUS] [--name-prefix P]`（R）
@@ -484,7 +505,7 @@ JSON の出力:
     "by_status": {"PowerON": 9, "PowerOFF": 14, "Deploying": 1}
   },
   "vms": [
-    {"id": "uuid", "name": "shindo-gpu01", "status": "PowerON", "owner": "me", "owner_source": "prefix", "raw": {}}
+    {"id": "uuid", "name": "shindo-gpu01", "status": "PowerON", "owner": "me", "owner_source": "prefix", "alias": null, "raw": {}}
   ]
 }
 ```
@@ -499,16 +520,25 @@ JSON の出力:
 
 #### `mdx vm describe <vm>`（R）
 API: `GET /api/vm/{vm_id}/`
-出力: 一覧の項目 + `os_type`, `cpu`, `memory`, `gpu`, `pack_type`, `pack_num`, `service_networks`, `storage_networks`, `hard_disks`, `raw`
+出力: 一覧の項目 + `os_type`, `cpu`, `memory`, `gpu`, `pack_type`, `pack_num`, `service_networks`, `storage_networks`, `hard_disks`, `created_by`, `last_operation`, `raw`
+`created_by`（「デプロイ」をした人）と `last_operation`（人による最後の操作）は、直近 100 件の履歴から調べる。形は `{user, email, type, at}`。記録がなければ `null`。所有者の判定（§4）には使わない。
 
 #### `mdx vm history <vm> [--limit N]`（R）
 API: `GET /api/history/vm/{vm_id}/?page=1&page_size=N`
-API のレスポンスをそのまま返す。主な項目: `user_name`（操作した人。自動処理は `System`）, `type`（`仮想マシン起動`、`デプロイ` など）, `start_datetime`, `end_datetime`, `status`（`Running` / `Completed` / `Failed`）。
+API のレスポンスに `user_email` を加えて返す（`System` や一覧にいない人、一覧を取れないときは `null` で、text では ID を出す）。主な項目: `user_name`（操作した人。自動処理は `System`）, `type`（`仮想マシン起動`、`デプロイ` など）, `start_datetime`, `end_datetime`, `status`（`Running` / `Completed` / `Failed`）。
 
 #### `mdx vm adopt <vm>` / `mdx vm disown <vm>`（ローカルのみ）
 `owned.json` に登録する／外す。API は（VM を探すため以外には）呼ばない。
 `adopt` は除外リストから外して登録リストに入れる。`disown` は登録リストから外して除外リストに入れる。
 `adopt` は端末から実行されたときだけ許可する（AI が勝手に自分の VM にしてしまうのを防ぐため）。端末でなければ終了コード 11。
+
+#### `mdx vm alias [<vm> <name>] [--remove]`（ローカルのみ）
+自分の VM に、自分だけの名前を付ける。`mdx` で VM 名を指定するところなら、どこでも使える。SSH の設定にも `Host` として書くので、`ssh <name>` でも使える（付けるのは最初の `login` の前でも後でもよい）。引数なしで一覧を出す。
+
+- `owned.json` の `aliases` に保存する。mdx 上の VM 名は変わらない。1 台に 1 つで、付け直すと前の名前は消える。
+- 付けられるのは自分の VM だけ。プロジェクト内の VM 名、ほかの別名、利用者の SSH config にある `Host` と同じ名前は付けられない。
+- 後から同じ名前の VM が作られたら、どちらか決めずに終了コード 2 で止まる。
+- 削除の確認では、別名ではなく本当の VM 名を入力する。
 
 ### 7.4 vm（v2: 電源操作）
 
@@ -527,33 +557,58 @@ API のレスポンスをそのまま返す。主な項目: `user_name`（操作
 | `mdx vm stop <vm>` | `POST /api/vm/{id}/power_off/` | W | `PowerOFF` か `Deallocated` |
 | `mdx vm reboot <vm>` | `POST /api/vm/{id}/reboot/` | W | `PowerON`（一度 status が変わったのを確認してから） |
 
-`--wait` は `GET /api/vm/{id}/` を 10 秒間隔で確認する。
+`--wait` は `GET /api/vm/{id}/` を 5 秒間隔で確認する。
+
+待っている間は、stderr が端末のときだけ、動く表示と経過時間、mdx の進み具合（操作履歴の `progress`。ポータルの「20%」と同じ値）を stderr に出す。端末でなければ何も出さない。
 
 ### 7.5 vm（v3: 作成・削除）
 
-#### `mdx vm deploy --spec <file.yaml> [--name NAME]`（C）
+#### `mdx vm create [--name NAME] [--spec <file.yaml>]`（C）
 API: `POST /api/vm/deploy/`
+
+**端末から実行したときは、設定を順番に質問するのが基本**（`create.py`）。Enter だけで既定値になる。
+
+| 質問 | 既定 | 備考 |
+|---|---|---|
+| 名前 | — | `owner_prefix` を自動で付ける。既にある名前と、複数台が作られる `[1-3]` の書き方は受け付けない |
+| OS | 一番新しい Ubuntu | `mdx catalog list` のテンプレート |
+| 種類 | CPU | GPU 必須のテンプレートでは聞かない |
+| コア数 / GPU 数 | 4 / 1 | パック数。テンプレートの最低メモリから下限を決める。上限は 1 ノード分（152 / 8） |
+| ディスク | テンプレートの最低容量 | 上限はプロジェクトの残り容量 |
+| ネットワーク | — | セグメントが 1 つなら聞かない |
+| 公開鍵 | `~/.ssh/*.pub` の最初 | 別のファイルも選べる。秘密鍵や公開鍵でないファイルは送らない |
+| 作成後すぐ起動するか | する | |
+
+最後に、設定と 1 時間あたりのポイントを枠で見せて確認する。スポット VM、`storage_network: portgroup`、NVLink なしで作る。ほかの設定にしたいときは `--spec` を使う。
+質問形式では作成が終わるまで待つ（`--no-wait` で待たない）。`--spec` のときは `--wait` を付けたときだけ待つ。
+
+端末でないとき（AI やスクリプト）は `--spec` が必須で、なければ終了コード 2。以前の名前 `mdx vm deploy` も使えるが、ヘルプには出さない。
+
 spec ファイルの例:
 
 ```yaml
-vm_name: shindo-gpu01
-catalog: <catalog_id>        # mdx catalog list で調べる
-template_name: <template>
-pack_type: gpu               # gpu | cpu
-pack_num: 1
-disk_size: 40
+vm_name: shindo-test
+catalog: <catalog_id>        # mdx catalog list の ID
+template_name: <template>    # mdx catalog list の Template
 os_type: Linux
+pack_type: cpu               # gpu | cpu
+pack_num: 3                  # CPU 3 パックで 3 コア・約 4.5 GB
+disk_size: 40                # GB
 storage_network: portgroup   # sr-iov | pvrdma | portgroup
+service_level: spot          # spot | guarantee
 network_adapters:
   - adapter_number: 1
-    segment: <segment_id>
+    segment: <segment_id>    # mdx api get /api/segment/project/<project_id>/all/
 shared_key: "ssh-ed25519 AAAA..."
 power_on: false
 ```
 
+（この構成に `gpu: "0"` を加えたもので、本物の API で作成できることを確認済み。ポータルは通常プロジェクトでは `gpu` を送らず、代わりに `nvlink` を送っているので、質問形式もそれに合わせた）
+
+- `vm_name` に `name-[1-3]` のような範囲を書くと、mdx は複数の VM を作る。この CLI の `--wait` と所有者の登録は 1 台だけの作成を前提にしているので、使わないこと。
 - `project` は省略すると対象プロジェクトを入れる。
 - `vm_name` が `owner_prefix` で始まらない場合は警告を出す（他の人から見て誰の VM か分からなくなるため）。
-- 作成に成功したら、`owned.json` に `source: "deploy"` で登録する。VM の UUID は、一覧から名前で探して特定する（`--wait` のとき。付けないときは `pending` に名前だけ仮登録し、次に一覧を取ったときに UUID を埋める）。
+- 作成に成功したら、`owned.json` に `source: "create"` で登録する。VM の UUID は、一覧から名前で探して特定する（`--wait` のとき。作成が終わって `Deploying` でなくなるまで待つ。付けないときは `pending` に名前だけ仮登録し、次に一覧を取ったときに UUID を埋める）。
 
 #### `mdx vm clone <vm> --name NEW [--service-level ...] [--pack-type ...] [--pack-num N]`（C）
 API: `POST /api/vm/{id}/clone/`
@@ -579,10 +634,43 @@ API: `GET /api/catalog/project/{project_id}/`（全ページ）
 任意のパスに GET を送り、レスポンスをそのまま返す。**GET だけ**に対応する。POST などは実装しない。
 API のレスポンスの中身（履歴の項目など）を確かめるために使う。
 
-### 7.9 network（v4、仕様は後で決める）
+### 7.9 network（仕様は後で決める）
 
-`mdx network segment list` / `acl list|create|delete` / `dnat list|create|delete` / `global-ip list` を予定している。
-ACL や DNAT はプロジェクト全体に影響するため、W レベルより厳しい扱い（D レベル相当）にする予定。
+DNAT と ACL を直接扱うコマンドはまだない。SSH に必要な分は §7.10 で扱う。
+
+### 7.10 vm（SSH）
+
+#### `mdx vm login <vm> [--user U] [--key FILE] [--from ADDRESS]`
+1. `mdx` の設定か、利用者が自分で書いた `Host <VM 名>` があり、22 番が応答すれば、そのまま `ssh` を実行する。
+2. 応答がなければ、次の順に調べ、足りないものを作る。**`login` では確認を挟まず**、何をするかを表示して進む（つなぎたくて実行しているため）。
+   - VM が停止中 → 起動する。起動後、IP アドレスが割り当たるまで待つ
+   - DNAT がない → 空いているグローバル IP で作る。空きがなければ何も変えずに終わる
+   - ACL で 22 番が通らない → `--from`（既定は**この端末のグローバル IP だけ**）から、その VM への 22 番だけを許可する
+3. つながったら、同じ接続ができる `ssh` コマンドを表示して、`ssh` を実行する。表示するのは、`Include` があれば `ssh <名前>`、なければ `ssh -F ~/.mdxcli/ssh_config <名前>`（別名があれば別名）。鍵の間違いなどは `ssh` のエラーをそのまま見せ、DNAT や ACL は変えない。
+
+人が端末で使うためのコマンドで、端末でなければ終了コード 11。
+
+#### `mdx vm ssh-configure <vm> [--user U] [--key FILE] [--from ADDRESS] [--dry-run] [--remove]`
+上の 2 と同じ準備を、起動と DNAT・ACL の変更の前に確認してから行う。設定を書き、ログインのコマンドを表示する。DNAT や ACL の変更が必要なのに端末でなければ、終了コード 11。
+`--remove` は、その VM 用に `mdx` が作った DNAT、ACL、SSH の設定を消す。
+
+**安全のための決まり**
+
+- 設定するのは**自分の VM だけ**（他人の VM は終了コード 10）。外部に公開する操作なので、人が端末で実行したときだけ変更する。`--yes` はない。
+- 変更・削除するのは `mdx` が作った DNAT と ACL だけ。作ったものの ID と内容を `~/.mdxcli/ssh.json` に記録し、今の内容が記録と違えば（ポータルで別の VM に付け替えたなど）触らない。
+- 端末の IP が変わったら新しいルールを作り、`mdx` が作った古いルールは消す。
+- すでに誰でも 22 番に接続できるルールがあるときは、ACL を作らず、そのことを表示する。
+- `vm destroy` が成功したら、`--remove` と同じ片付けをする。消せなかったものは記録に残し、VM を消した後でも `--remove` でやり直せる。
+- 変更は監査ログに残す。
+
+**待ち時間**: mdx が DNAT や ACL を反映するには 2〜3 分かかる。作成は、必要なリクエストを**全部送ってから、まとめて 1 回だけ待つ**。VM の起動とは同時にできない（DNAT と ACL に必要な IP アドレスが起動後に決まるため）。その代わり、2 回目以降の `login` では、前の設定で応答があった時点で待つのをやめてつなぐ。**削除は、リクエストを送ったらすぐ終わる。**
+
+**SSH の設定ファイル**: VM の設定は `~/.mdxcli/ssh_config` に書く。利用者の SSH config には、先頭に `Include` を 1 行足すだけ（ほかは変えない。元のファイルは `config.before-mdxcli` に残す）。
+足す前に必ず聞く。聞くのは `mdx configure` と `mdx vm ssh-configure`。`mdx vm login` は `Include` がなくても使える。場所は設定の `ssh_config`（既定 `~/.ssh/config`）。
+グローバル IP は VM の間で使い回されるので、ホスト鍵は `HostKeyAlias` で VM ごとに覚える。
+
+**API**: `POST /api/dnat/` と `PUT|DELETE /api/dnat/{id}/`（`pool_address`, `segment`, `dst_address`）、`POST /api/acl/` と `DELETE /api/acl/{id}/`（`segment`, `protocol`, `src_address`, `src_mask`, `src_port`, `dst_address`, `dst_mask`, `dst_port`）、`GET /api/global_ip/project/{project_id}/assignable/`。
+端末のグローバル IP は `https://checkip.amazonaws.com` で調べる（`--from` を付けたときと、誰でも接続できるときは使わない）。
 
 ---
 
@@ -600,6 +688,9 @@ src/mdxcli/
   audit.py           # 監査ログ
   output.py          # json / table の整形
   pretty.py          # text（人向け）の表示
+  ssh.py             # SSH の設定、DNAT、ACL
+  create.py          # vm create の質問
+  points.py          # ポイントの単価と残り時間の見積もり
   errors.py          # 例外クラスと終了コードの対応
 tests/
 ```
@@ -612,11 +703,16 @@ tests/
 確認済み:
 
 - [x] 読み取り系のコマンド全部と、トークンの更新
+- [x] create（`--spec`。当時の名前は deploy）/ start / reboot / shutdown / stop（CPU 3 パックの VM で確認。作成は約 1 分）
+- [x] 起動直後は `ipv4_address` に、アドレスではなく「割り当たるまで5分程度かかります」という文が入る
+- [x] ユーザー一覧とポイントの取得
 - [x] VM 一覧の各要素に `status` が含まれる
 - [x] 操作履歴に実行者（`user_name`）が含まれる。ただし作成の記録が残っていない VM もある
 
 未確認:
 
-- [ ] start / shutdown / stop / reboot / deploy / clone / destroy の実行（偽の API でのテストのみ）
+- [ ] 質問形式の create（偽の API でのテストのみ）と、GPU の VM の作成
+- [ ] `vm login` と `vm ssh-configure`（DNAT と ACL の削除は確認済み。作成と変更は偽の API でのテストのみ）
+- [ ] clone と destroy の実行（偽の API でのテスト、または dry-run のみ）
 - [ ] トークンの更新を何回も続けられるか（更新できる期間に上限があるか）
 - [ ] 操作履歴の「デプロイ」の実行者を、所有者の自動判定に使うか

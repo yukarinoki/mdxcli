@@ -38,8 +38,13 @@ def _project(doc: dict[str, Any], project: str) -> dict[str, Any]:
     proj = doc.setdefault("projects", {}).setdefault(project, {})
     proj.setdefault("owned", {})
     proj.setdefault("excluded", {})
+    proj.setdefault("aliases", {})  # your own name -> VM ID
     proj.setdefault("pending", {})  # name -> entry, for deploys whose UUID is not known yet
     return proj
+
+
+def _drop_alias(p: dict[str, Any], vm_id: str) -> None:
+    p["aliases"] = {a: i for a, i in p["aliases"].items() if i != vm_id}
 
 
 class Registry:
@@ -79,6 +84,7 @@ class Registry:
     def exclude(self, vm_id: str, name: str) -> None:
         def fn(p):
             p["owned"].pop(vm_id, None)
+            _drop_alias(p, vm_id)
             p["excluded"][vm_id] = {"name": name, "added_at": config.now_iso()}
 
         self._mutate(fn)
@@ -87,6 +93,19 @@ class Registry:
         def fn(p):
             p["owned"].pop(vm_id, None)
             p["excluded"].pop(vm_id, None)
+            _drop_alias(p, vm_id)
+
+        self._mutate(fn)
+
+    def alias_of(self, vm_id: str | None) -> str | None:
+        return next((a for a, i in self.data["aliases"].items() if i == vm_id), None)
+
+    def set_alias(self, vm_id: str, alias: str | None) -> None:
+        """One alias per VM. None removes it."""
+        def fn(p):
+            _drop_alias(p, vm_id)
+            if alias:
+                p["aliases"][alias] = vm_id
 
         self._mutate(fn)
 

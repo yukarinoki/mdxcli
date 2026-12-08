@@ -13,6 +13,7 @@ import click
 from . import audit, ui
 from .client import OFF_STATUSES, MdxClient
 from .errors import MdxError, NeedsHuman, SafetyRefused
+from .pretty import operation
 
 W = "W"  # change: start/shutdown/stop/reboot
 D = "D"  # delete: destroy
@@ -28,25 +29,29 @@ class Context:
     user: str
 
 
-def _history_lines(client: MdxClient, vm_id: str) -> list[str]:
+def _history_lines(ctx: Context, vm_id: str) -> list[str]:
     try:
-        items = client.vm_history(vm_id, limit=3)[:3]
+        items = ctx.client.vm_history(vm_id, limit=3)[:3]
     except MdxError:
         return ["  (history unavailable)"]
     if not items:
         return ["  (no history)"]
+    emails = ctx.client.emails(ctx.project)
     out = []
     for h in items:
-        ts = next((str(h[k]) for k in ("start_datetime", "created_at", "start_time", "date", "timestamp") if h.get(k)), "?")
-        op = next((str(h[k]) for k in ("type", "operation", "action", "task_type", "name") if h.get(k)), "?")
-        who = next((str(h[k]) for k in ("user_name", "user", "username", "operator", "created_by") if h.get(k)), "")
-        out.append(f"  {ts[:16].replace('T', ' ')}  {op}" + (f"  by {who}" if who else ""))
+        line = f"  {str(h.get('start_datetime') or '?')[:16]}  {operation(h.get('type')) or '?'}"
+        who = h.get("user_name")
+        by = f"  by {emails.get(who, who)}" if who else ""
+        if len(line + by) <= ui.WIDTH - 4:
+            out.append(line + by)
+        else:  # keep long addresses inside the box
+            out += [line, "  " + by]
     return out
 
 
 def _vm_header(box: ui.Box, vm: dict[str, Any]) -> None:
     short = (vm["id"] or "")[:8]
-    box.line(f"VM:     {vm['name']} ({short}...)")
+    box.line(f"VM:     {vm['name']} ({short}...)" + (f"  alias: {vm['alias']}" if vm.get("alias") else ""))
     src = f" ({vm['owner_source']})" if vm.get("owner_source") else ""
     box.line(f"Status: {vm['status']}    Owner: {vm['owner']}{src}")
 
@@ -72,14 +77,14 @@ def _confirm_mine(level: str, action: str, vm: dict[str, Any], warning: list[str
     return click.confirm("Continue?", default=False, err=True)
 
 
-def _confirm_not_mine(client: MdxClient, level: str, action: str, vm: dict[str, Any], warning: list[str]) -> tuple[bool, str | None]:
+def _confirm_not_mine(ctx: Context, level: str, action: str, vm: dict[str, Any], warning: list[str]) -> tuple[bool, str | None]:
     if level == D:
         box = ui.Box("DANGER: DELETING SOMEONE ELSE'S VM", color="red", bold=True)
     else:
         box = ui.Box("WARNING: NOT YOUR VM", color="red")
     _vm_header(box, vm)
     box.line("Last operations (from history):")
-    for h in _history_lines(client, vm["id"]):
+    for h in _history_lines(ctx, vm["id"]):
         box.line(h)
     box.line()
     if level == D:
@@ -176,7 +181,7 @@ def guarded_action(
         if mine:
             ok = _confirm_mine(level, action, vm, warning)
         else:
-            ok, reason = _confirm_not_mine(ctx.client, level, action, vm, warning)
+            ok, reason = _confirm_not_mine(ctx, level, action, vm, warning)
         if not ok:
             audit.record(**base, reason=reason, result="aborted", exit_code=0)
             ui.echo("Aborted. Nothing was changed.")

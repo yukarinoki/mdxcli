@@ -5,6 +5,10 @@ mdx I の REST API を操作するコマンドラインツール（`mdx` コマ�
 
 ```
 mdx configure
+mdx vm login shindo-gpu01   # SSH でログイン（必要なら起動し、DNAT と ACL も作る）
+mdx vm alias shindo-gpu01 train   # 自分だけの名前を付ける
+mdx vm create          # 質問に答えて VM を作る
+mdx project points     # 残りポイントと残り時間
 mdx vm list            # 自分の VM ＋ プロジェクト全体の台数・稼働数
 mdx vm shutdown shindo-gpu01 --wait
 ```
@@ -50,4 +54,4 @@ uv tool install --editable .    # 手元のコードを mdx コマンドとし�
 
 テストは偽の mdx API（`tests/conftest.py`）に対して動く。本物の API には接続しない。
 
-状態: 読み取り系は本物の API で確認済み。VM の起動・停止・作成・削除は未確認（SPEC.md §9）。
+状態: 読み取りと、VM の作成・起動・再起動・停止は本物の API で確認済み。クローンと削除は未確認（SPEC.md §9）。

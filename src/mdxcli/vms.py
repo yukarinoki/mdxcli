@@ -5,14 +5,14 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from typing import Any
+from typing import Any, Callable
 
 from .client import MdxClient
-from .errors import NotFoundError, UsageError, WaitTimeout
+from .errors import MdxError, NotFoundError, UsageError, WaitTimeout
 from .ownership import Registry
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-POLL_INTERVAL = 10.0
+POLL_INTERVAL = 5.0
 
 
 def normalize(item: dict[str, Any]) -> dict[str, Any]:
@@ -24,7 +24,8 @@ def normalize(item: dict[str, Any]) -> dict[str, Any]:
 
 def annotate(vm: dict[str, Any], registry: Registry, prefix: str) -> dict[str, Any]:
     owner = registry.classify(vm["id"], vm["name"], prefix)
-    return {"id": vm["id"], "name": vm["name"], "status": vm["status"], "owner": owner.owner, "owner_source": owner.source, "raw": vm["raw"]}
+    return {"id": vm["id"], "name": vm["name"], "status": vm["status"], "owner": owner.owner, "owner_source": owner.source,
+            "alias": registry.alias_of(vm["id"]), "raw": vm["raw"]}
 
 
 def list_vms(client: MdxClient, project: str, registry: Registry, prefix: str) -> list[dict[str, Any]]:
@@ -49,14 +50,14 @@ def summarize(vms: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def resolve(client: MdxClient, project: str | None, ref: str, registry: Registry, prefix: str) -> dict[str, Any]:
-    """Find one VM by UUID or exact name. Never guesses when a name is ambiguous."""
+    """Find one VM by UUID, exact name or alias. Never guesses when a name is ambiguous."""
     if UUID_RE.match(ref):
         vm = normalize(client.vm_get(ref))
         vm["id"] = vm["id"] or ref
         return annotate(vm, registry, prefix)
     if not project:
         raise UsageError("No project set. Use --project or run: mdx configure")
-    found = [v for v in list_vms(client, project, registry, prefix) if v["name"] == ref]
+    found = [v for v in list_vms(client, project, registry, prefix) if ref in (v["name"], v["alias"])]
     if not found:
         raise NotFoundError(f"No VM named '{ref}' in project {project}")
     if len(found) > 1:
@@ -71,7 +72,20 @@ def current_status(client: MdxClient, vm_id: str) -> str | None:
     return normalize(client.vm_get(vm_id))["status"]
 
 
-def wait_for(client: MdxClient, vm_id: str, targets: tuple[str, ...], timeout: float, require_change_from: str | None = None) -> str:
+def percent(tasks: list[dict[str, Any]]) -> str | None:
+    """Progress of the first running task, as the portal shows it."""
+    return next((f"{t['progress']}%" for t in tasks if t.get("status", "Running") == "Running" and t.get("progress") is not None), None)
+
+
+def task_percent(client: MdxClient, vm_id: str) -> str | None:
+    try:
+        return percent(client.vm_history(vm_id, limit=3))
+    except MdxError:
+        return None
+
+
+def wait_for(client: MdxClient, vm_id: str, targets: tuple[str, ...], timeout: float, require_change_from: str | None = None,
+             on_poll: Callable[[], None] | None = None) -> str:
     """Poll until the VM reaches one of targets. With require_change_from, first wait to leave that status (reboot)."""
     deadline = time.monotonic() + timeout
     left_initial = require_change_from is None
@@ -83,4 +97,6 @@ def wait_for(client: MdxClient, vm_id: str, targets: tuple[str, ...], timeout: f
             return status
         if time.monotonic() >= deadline:
             raise WaitTimeout(f"Timed out waiting for {' or '.join(targets)} (current: {status})", {"status": status})
+        if on_poll:
+            on_poll()
         time.sleep(POLL_INTERVAL)

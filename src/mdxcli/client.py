@@ -44,6 +44,7 @@ class MdxClient:
         self._refreshed_this_run = False
         # Outcome of the automatic refresh: None (no request yet), not_needed, disabled, refreshed, failed
         self.refresh_status: str | None = None
+        self._emails: dict[str, str] | None = None
         self.refresh_error: str | None = None
 
     # ---- low level -------------------------------------------------------
@@ -163,6 +164,47 @@ class MdxClient:
             else:
                 out.append(item)
         return out
+
+    def users(self, project: str) -> list[dict[str, Any]]:
+        return self.get_all(f"/api/user/project/{project}/")
+
+    def emails(self, project: str | None) -> dict[str, str]:
+        """User ID -> email. Empty if the list is unavailable: callers then show the ID."""
+        if self._emails is None:
+            try:
+                self._emails = {u["username"]: u["email"] for u in self.users(project) if u.get("username") and u.get("email")} if project else {}
+            except MdxError:
+                self._emails = {}
+        return self._emails
+
+    def segments(self, project: str) -> list[dict[str, Any]]:
+        return _results(self.get(f"/api/segment/project/{project}/all/"))
+
+    def dnats(self, project: str) -> list[dict[str, Any]]:
+        return self.get_all(f"/api/dnat/project/{project}/")
+
+    def assignable_ips(self, project: str) -> list[str]:
+        """Global IP addresses that no DNAT uses."""
+        return self.get(f"/api/global_ip/project/{project}/assignable/") or []
+
+    def acls(self, segment: str) -> list[dict[str, Any]]:
+        return self.get_all(f"/api/acl/segment/{segment}/")
+
+    def resources(self, project: str) -> dict[str, Any]:
+        """Allocated packs and disk, as {"used", "unused"}."""
+        return self.get(f"/api/project/{project}/overview/resource/")
+
+    def points(self, project: str) -> dict[str, Any]:
+        """Every point purchase. This list has `count` but no `next`."""
+        items: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            data = self.get(f"/api/project/{project}/point/", page=page, page_size=PAGE_SIZE)
+            batch = _results(data)
+            items += batch
+            if not batch or len(items) >= data.get("count", 0):
+                return {"last_consumed": data.get("lastConsumed"), "results": items}
+            page += 1
 
     def vm_list(self, project: str) -> list[dict[str, Any]]:
         return self.get_all(f"/api/vm/project/{project}/")

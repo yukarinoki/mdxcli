@@ -17,7 +17,8 @@
 5. **`mdx vm stop`（強制的に電源を切る）より `mdx vm shutdown` を使う。** stop を使うのは、利用者が明示的に頼んだときだけ。
 6. 状態を変えるコマンドは、まず **`--dry-run`** で実行して結果を利用者に見せる。実行してよいと言われてから、`--dry-run` を外して `--yes` を付けて実行する。
 7. 終了コード **10（SAFETY_REFUSED）や 11（NEEDS_HUMAN）が返ったら、別の方法で目的を果たそうとしない。** 理由をそのまま利用者に伝えて止まる。
-8. トークン（`credentials.toml` の中身や `MDX_TOKEN`）を表示しない。ログや外部サービスにも送らない。
+8. **`mdx vm login` と `mdx vm ssh-configure` は実行しない**（`ssh-configure --dry-run` はよい）。VM をインターネットに公開する操作なので、人に端末で実行してもらう。`~/.mdxcli/ssh.json` と `ssh_config` も書き換えない。
+9. トークン（`credentials.toml` の中身や `MDX_TOKEN`）を表示しない。ログや外部サービスにも送らない。
 
 ## 2. AI が自由に使ってよいコマンド（読み取り専用）
 
@@ -25,8 +26,11 @@
 |---|---|
 | `mdx auth status` | トークンが有効かどうかを確認する |
 | `mdx project list` | 使えるプロジェクトの一覧 |
+| `mdx project users` | メンバーの ID とメールアドレス。個人情報なので、利用者への回答以外（外部サービスや公開ファイルなど）に書かない |
+| `mdx project points` | ポイントの残りと期限、今の消費（`rate`）、なくなる日時の見積もり（`runs_out_at`, `hours_left`） |
 | `mdx vm list [--all] [--status S]` | VM の一覧と所有者の判定結果。既定は自分の VM だけ。`summary` にプロジェクト全体の台数と稼働数が入る |
-| `mdx vm describe <vm>` | VM の詳細 |
+| `mdx vm describe <vm>` | VM の詳細。`created_by` と `last_operation` で、誰に確認すればよいか分かる |
+| `mdx vm alias` | 利用者が付けた別名の一覧。利用者が VM を別名で呼んだら、`<vm>` にそのまま使える |
 | `mdx vm history <vm>` | VM の操作履歴 |
 | `mdx catalog list` | デプロイに使えるテンプレート |
 | `mdx audit list` | 自分の手元の操作記録 |
@@ -42,14 +46,14 @@
 | `mdx vm shutdown <vm>` | 同上 |
 | `mdx vm reboot <vm>` | 同上 |
 | `mdx vm stop <vm>` | 利用者が明示的に強制停止を頼んだときだけ。同上 |
-| `mdx vm deploy --spec f.yaml` | spec の中身を見せて確認 → `--yes --wait` |
+| `mdx vm create --spec f.yaml` | AI からは `--spec` が必須（質問形式は人が端末で使うもの）。spec の中身を見せて確認 → `--yes --wait` |
 | `mdx vm clone <vm> --name NEW` | 同上 |
 
 ## 4. 出力の読み方
 
 - **必ず `--json` を付ける**（例: `mdx vm list --json`）。付けないと人向けの text で出る。stdout には JSON が 1 つだけ出る。以下の出力例はすべて `--json` を付けたもの。
 - `--json` を付けたとき、エラーは stderr に `{"error": {"code": "...", "message": "...", "details": {...}}}` の形で出る。
-- 成功したときも stderr に `{"token_refresh": {"status": "not_needed", ...}}` が出る。**エラーではない**ので、成否は終了コードで判断する。stdout の JSON を読むときは `2>&1` で混ぜない。`status` が `failed` なら、トークンの再発行が必要になりそうだと利用者に伝える。
+- トークンの自動更新に失敗したときだけ、stderr に `{"token_refresh": {"status": "failed", ...}}` が出る（コマンドが成功していても出る）。成否は終了コードで判断し、stdout の JSON を読むときは `2>&1` で混ぜない。これが出たら、トークンの再発行が必要になりそうだと利用者に伝える。
 - `<vm>` には UUID を使うのが確実。名前で指定して同名の VM が複数あると終了コード 2 になる。
 
 ### VM 一覧（`mdx vm list`）

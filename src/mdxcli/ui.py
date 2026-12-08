@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+import threading
+import time
 import unicodedata
 
 import click
@@ -85,3 +87,56 @@ def hyperlink(url: str) -> str:
     if NO_COLOR or not sys.stderr.isatty():
         return url
     return f"\033]8;;{url}\033\\{url}\033]8;;\033\\"
+
+
+class Spinner:
+    """An animated "working" line on stderr. Prints nothing at all unless stderr is a terminal.
+
+    with Spinner("Starting") as sp:
+        sp.note("20%")
+    """
+
+    def __init__(self, label: str, keep: bool = False):
+        self.label = label
+        self.keep = keep  # leave a line with the result behind
+        self.active = sys.stderr.isatty()
+        self._note = ""
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def note(self, text: str | None) -> None:
+        self._note = text or ""
+
+    def _elapsed(self) -> str:
+        m, s = divmod(int(time.monotonic() - self._start), 60)
+        return f"{m}m {s:02d}s" if m else f"{s}s"
+
+    def _run(self) -> None:
+        frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if _unicode_ok() else "|/-\\"
+        i = 0
+        while not self._stop.is_set():
+            dots = "." * (i // 4 % 4)
+            note = f" {_style(self._note, 'yellow', True)}" if self._note else ""
+            sys.stderr.write(f"\r\033[K{_style(frames[i % len(frames)], 'cyan', True)} {self.label}{dots:<3}{note}  {self._elapsed()}")
+            sys.stderr.flush()
+            i += 1
+            self._stop.wait(0.1)
+
+    def __enter__(self) -> "Spinner":
+        self._start = time.monotonic()
+        if self.active:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if not self._thread:
+            return
+        self._stop.set()
+        self._thread.join()
+        sys.stderr.write("\r\033[K")
+        sys.stderr.flush()
+        if exc_type:
+            echo(f"{_style('✘', 'red', True)} {self.label}  ({self._elapsed()})")
+        elif self.keep:
+            echo(f"{_style('✔', 'green', True)} {self.label}  ({self._elapsed()})")
