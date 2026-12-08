@@ -7,6 +7,7 @@ import getpass
 import sys
 import time
 import webbrowser
+from datetime import datetime
 from typing import Any
 
 import click
@@ -19,24 +20,54 @@ from .output import emit, emit_error
 from .ownership import Registry
 from .safety import D, NOT_MINE_FLAG, W, Context, guarded_action
 
-_error_format = "json"
+_error_format = "text"
+_FORMAT_KEY = "mdxcli.format"
 
 HELP_DESK = "mdx-help@mdx.jp"
 
 VM_COLUMNS = ("id", "name", "status", "owner", "owner_source")
 
 
+def _set_format(ctx, param, value):
+    """Callback of --json / --table. ctx.meta is shared by the whole command chain."""
+    global _error_format
+    if value:
+        if ctx.meta.get(_FORMAT_KEY, param.name) != param.name:
+            raise click.UsageError("--json and --table cannot be used together.")
+        ctx.meta[_FORMAT_KEY] = _error_format = param.name
+
+
+def _format_options() -> list[click.Option]:
+    return [
+        click.Option(["--json", "json"], is_flag=True, expose_value=False, callback=_set_format, help="Output JSON."),
+        click.Option(["--table", "table"], is_flag=True, expose_value=False, callback=_set_format, help="Output a table."),
+    ]
+
+
+class FormatCommand(click.Command):
+    """Every command accepts --json / --table, so they work at the end of the line."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.params += _format_options()
+
+
+class FormatGroup(click.Group):
+    command_class = FormatCommand
+    group_class = type
+
+
 class App:
     """Per-invocation state, built lazily so that `--help` and `configure` need no token."""
 
-    def __init__(self, profile, project, output, endpoint, debug):
-        self.settings = config.load_settings(profile, project, output, endpoint)
+    def __init__(self, profile, project, endpoint, debug):
+        self.settings = config.load_settings(profile, project, endpoint)
         self.debug = debug
         self._client: MdxClient | None = None
 
     @property
     def output(self) -> str:
-        return self.settings.output
+        return click.get_current_context().meta.get(_FORMAT_KEY, "text")
 
     @property
     def client(self) -> MdxClient:
@@ -62,21 +93,23 @@ class App:
 pass_app = click.make_pass_decorator(App)
 
 
-@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.group(cls=FormatGroup, context_settings={"help_option_names": ["-h", "--help"]})
 @click.option("--profile", help="Profile name.")
 @click.option("--project", help="Project ID (overrides the default project).")
-@click.option("-o", "--output", type=click.Choice(["json", "table", "text"]), help="Output format.")
 @click.option("--endpoint", help="API base URL.")
 @click.option("--no-color", is_flag=True, help="Disable colors.")
 @click.option("--debug", is_flag=True, help="Log HTTP requests to stderr (token is never shown).")
 @click.pass_context
-def cli(ctx, profile, project, output, endpoint, no_color, debug):
-    """mdx I command line interface for shared lab projects."""
-    global _error_format
+def cli(ctx, profile, project, endpoint, no_color, debug):
+    """mdx I command line interface for shared lab projects.
+
+    Output is plain text. Add --json or --table to any command to change it.
+    """
     ui.NO_COLOR = no_color
-    app = App(profile, project, output, endpoint, debug)
-    _error_format = app.output
-    ctx.obj = app
+    ctx.obj = App(profile, project, endpoint, debug)
+
+
+cli.params += _format_options()  # also accept them before the command
 
 
 def main() -> None:
@@ -189,8 +222,7 @@ def configure(ctx, app: App, token_only, open_browser):
     user = click.prompt("Your user name (used for VM ownership)", default=conf.get("user") or getpass.getuser(), err=True)
     conf["user"] = user
     conf["owner_prefix"] = click.prompt("VM name prefix treated as yours", default=conf.get("owner_prefix") or f"{user}-", err=True)
-    conf["output"] = click.prompt("Default output format", type=click.Choice(["json", "table", "text"]), default=conf.get("output") or "json", err=True)
-    conf = {k: v for k, v in conf.items() if v is not None}
+    conf = {k: v for k, v in conf.items() if v is not None and k in config.CONFIG_KEYS}
     config.write_config(s.profile, conf)
     home = config.mdx_home()
     ui.echo()
@@ -259,10 +291,29 @@ def auth():
     """Token status and refresh."""
 
 
+def _token_times(app: App) -> dict[str, Any]:
+    """When the token was saved and when it expires. ISO 8601 in JSON, shorter for humans."""
+    c = app.client
+    exp = c.token_expires_at()
+    expires = datetime.fromtimestamp(exp).astimezone() if exp else None
+    saved = datetime.fromisoformat(c.token_saved_at) if c.token_saved_at else None
+
+    def show(t: datetime | None) -> str | None:
+        if t is None:
+            return None
+        return t.isoformat(timespec="seconds") if app.output == "json" else t.strftime("%Y-%m-%d %H:%M")
+
+    remaining = None
+    if exp:
+        minutes = int(exp - time.time()) // 60
+        remaining = f"{minutes // 60}h {minutes % 60}m" if exp > time.time() else "expired"
+    return {"token_saved_at": show(saved), "token_expires_at": show(expires), "token_remaining": remaining}
+
+
 @auth.command("status")
 @pass_app
 def auth_status(app: App):
-    """Check that the token works."""
+    """Check that the token works and when it expires."""
     c = app.client
     try:
         c.projects()
@@ -271,8 +322,9 @@ def auth_status(app: App):
         if err.exit_code != 3:
             raise
         valid = False
-    emit({"valid": valid, "profile": app.settings.profile, "token_source": c.token_source, "refreshed_at": c.refreshed_at}, app.output)
+    emit({"valid": valid, "profile": app.settings.profile, "token_source": c.token_source, **_token_times(app)}, app.output)
     if not valid:
+        ui.echo("Issue a new token on the mdx portal and run: mdx configure --token-only")
         sys.exit(3)
 
 
@@ -281,7 +333,7 @@ def auth_status(app: App):
 def auth_refresh(app: App):
     """Exchange the token for a new one (POST /api/refresh/)."""
     app.client.refresh()
-    emit({"refreshed": True, "refreshed_at": app.client.refreshed_at, "saved": not app.settings.token_from_env}, app.output)
+    emit({"refreshed": True, "saved": not app.settings.token_from_env, **_token_times(app)}, app.output)
 
 
 @cli.group()
@@ -341,10 +393,10 @@ def api():
 @click.argument("path")
 @pass_app
 def api_get(app: App, path):
-    """GET an arbitrary API path, e.g. /api/project/assigned/."""
+    """GET an arbitrary API path, e.g. /api/project/assigned/. Always prints JSON."""
     if not path.startswith("/"):
         path = "/" + path
-    emit(app.client.get(path), "json" if app.output == "table" else app.output)
+    emit(app.client.get(path), "json")
 
 
 # ---------------------------------------------------------------------------

@@ -22,7 +22,7 @@ except ModuleNotFoundError:  # Python 3.10
 import tomli_w
 
 DEFAULT_ENDPOINT = "https://oprpl.mdx.jp"
-CONFIG_KEYS = ("endpoint", "project", "user", "owner_prefix", "output", "refresh_interval_min", "auto_refresh")
+CONFIG_KEYS = ("endpoint", "project", "user", "owner_prefix", "refresh_interval_min", "auto_refresh")
 
 
 def mdx_home() -> Path:
@@ -87,7 +87,6 @@ class Settings:
     project: str | None
     user: str
     owner_prefix: str
-    output: str
     refresh_interval_min: int
     auto_refresh: bool
     token_from_env: bool
@@ -96,7 +95,6 @@ class Settings:
 def load_settings(
     profile: str | None = None,
     project: str | None = None,
-    output: str | None = None,
     endpoint: str | None = None,
 ) -> Settings:
     """Resolve settings: CLI option > env var > config file > default (SPEC.md §2.4)."""
@@ -119,7 +117,6 @@ def load_settings(
         project=pick(project, "MDX_PROJECT", "project", None),
         user=user,
         owner_prefix=conf.get("owner_prefix", f"{user}-"),
-        output=pick(output, "MDX_OUTPUT", "output", "json"),
         refresh_interval_min=int(conf.get("refresh_interval_min", 30)),
         auto_refresh=bool(conf.get("auto_refresh", True)),
         token_from_env=bool(os.environ.get("MDX_TOKEN")),
@@ -157,27 +154,29 @@ def _warn_permissions(path: Path) -> None:
 def read_credentials(profile: str) -> dict[str, Any]:
     """Token from MDX_TOKEN, credentials.toml, or the plain ~/.mdxcli/token file (in that order)."""
     if os.environ.get("MDX_TOKEN"):
-        return {"token": clean_token(os.environ["MDX_TOKEN"]), "refreshed_at": None, "source": "env"}
+        return {"token": clean_token(os.environ["MDX_TOKEN"]), "token_saved_at": None, "source": "env"}
     path = mdx_home() / "credentials.toml"
     if path.exists():
         _warn_permissions(path)
         cred = _section(_read_toml(path), profile)
         if cred.get("token"):
-            return {**cred, "source": "credentials"}
+            # Files written before the rename call it refreshed_at.
+            saved_at = cred.get("token_saved_at") or cred.get("refreshed_at")
+            return {"token": cred["token"], "token_saved_at": saved_at, "source": "credentials"}
     plain = mdx_home() / "token"
     if profile == "default" and plain.exists():
         _warn_permissions(plain)
         token = clean_token(plain.read_text())
         if token:
-            return {"token": token, "refreshed_at": None, "source": "token_file"}
+            return {"token": token, "token_saved_at": None, "source": "token_file"}
     return {}
 
 
-def write_token(profile: str, token: str, refreshed_at: str | None = None) -> None:
+def write_token(profile: str, token: str, token_saved_at: str | None = None) -> None:
     path = mdx_home() / "credentials.toml"
     with locked():
         doc = _read_toml(path)
-        _set_section(doc, profile, {"token": token, "refreshed_at": refreshed_at or now_iso()})
+        _set_section(doc, profile, {"token": token, "token_saved_at": token_saved_at or now_iso()})
         atomic_write(path, tomli_w.dumps(doc).encode(), mode=0o600)
 
 
@@ -186,4 +185,4 @@ def mask_token(token: str | None) -> str | None:
         return None
     if len(token) <= 12:
         return "****"
-    return f"{token[:4]}...{token[-4:]}"
+    return f"{token[:4]}***{token[-4:]}"

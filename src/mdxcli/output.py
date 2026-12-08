@@ -1,4 +1,4 @@
-"""Output formatting: json (default), table, text (SPEC.md §3.3)."""
+"""Output formatting: text (default), --table, --json (SPEC.md §3.3)."""
 
 from __future__ import annotations
 
@@ -25,8 +25,13 @@ def emit(data: Any, fmt: str, columns: Sequence[str] | None = None, rows_key: st
         click.echo(json.dumps(data, ensure_ascii=False, indent=2))
         return
     rows = data[rows_key] if rows_key else data
-    if isinstance(rows, dict):
-        rows = [rows]
+    if isinstance(rows, dict):  # a single object: one field per line
+        fields = [(k, _cell(v)) for k, v in rows.items() if k != "raw"]
+        if fmt == "text":
+            for k, v in fields:
+                click.echo(f"{k}: {v}")
+            return
+        rows, columns = [{"field": k, "value": v} for k, v in fields], ("field", "value")
     if not isinstance(rows, list):
         click.echo(_cell(rows))
         return

@@ -43,6 +43,8 @@ class FakeMdx:
         path = request.url.path
         self.calls.append((request.method, path))
         if path == "/api/refresh/":
+            if json.loads(request.content)["token"] not in self.valid_tokens:
+                return httpx.Response(400, json={"detail": "expired"})
             return httpx.Response(200, json={"token": "tok"})
         auth = request.headers.get("Authorization", "")
         if auth.removeprefix("JWT ") not in self.valid_tokens:
@@ -89,7 +91,7 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(client_mod, "TRANSPORT", httpx.MockTransport(api))
     monkeypatch.setattr(vms, "POLL_INTERVAL", 0)
     monkeypatch.setenv("MDX_HOME", str(tmp_path))
-    for var in ("MDX_TOKEN", "MDX_PROFILE", "MDX_PROJECT", "MDX_OUTPUT", "MDX_ENDPOINT"):
+    for var in ("MDX_TOKEN", "MDX_PROFILE", "MDX_PROJECT", "MDX_ENDPOINT"):
         monkeypatch.delenv(var, raising=False)
     (tmp_path / "config.toml").write_text(
         f'[default]\nproject = "{PROJECT}"\nuser = "shindo"\nowner_prefix = "shindo-"\n'
@@ -111,7 +113,9 @@ def interactive(monkeypatch):
 def run():
     runner = CliRunner()
 
-    def _run(*args, input=None):
+    def _run(*args, input=None, json=True):
+        if json:
+            args = ("--json", *args)
         result = runner.invoke(cli_mod.cli, list(args), input=input, catch_exceptions=True)
         # Map MdxError to its exit code the way main() does.
         exc = result.exception

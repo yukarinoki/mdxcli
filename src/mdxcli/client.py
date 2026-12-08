@@ -45,7 +45,7 @@ class MdxClient:
         cred = {"token": token, "source": "argument"} if token else config.read_credentials(settings.profile)
         self.token: str | None = cred.get("token")
         self.token_source: str | None = cred.get("source")
-        self.refreshed_at: str | None = cred.get("refreshed_at")
+        self.token_saved_at: str | None = cred.get("token_saved_at")
         self.http = httpx.Client(base_url=settings.endpoint, timeout=60.0, transport=TRANSPORT)
         self._refreshed_this_run = False
 
@@ -116,25 +116,29 @@ class MdxClient:
                 "Token refresh failed. Issue a new token on the mdx portal and run: mdx configure --token-only"
             )
         self.token = config.clean_token(_body(resp)["token"])
-        self.refreshed_at = config.now_iso()
+        self.token_saved_at = config.now_iso()
         if not self.settings.token_from_env:
-            config.write_token(self.settings.profile, self.token, self.refreshed_at)
+            config.write_token(self.settings.profile, self.token, self.token_saved_at)
         return self.token
+
+    def token_expires_at(self) -> float | None:
+        """Expiry (Unix time) written in the token itself, if any."""
+        return _jwt_times(self.token)[1] if self.token else None
 
     def needs_refresh(self) -> bool:
         if not self.token or not self.settings.auto_refresh or self._refreshed_this_run:
             return False
         iat, exp = _jwt_times(self.token)
         now = time.time()
-        if iat and self.refreshed_at:
-            iat = max(iat, datetime.fromisoformat(self.refreshed_at).timestamp())
+        if iat and self.token_saved_at:
+            iat = max(iat, datetime.fromisoformat(self.token_saved_at).timestamp())
         if iat and exp and exp > iat:
             return now > iat + (exp - iat) / 2  # past half of the lifetime
         if self.settings.refresh_interval_min <= 0:
             return False
-        if not self.refreshed_at:
+        if not self.token_saved_at:
             return False  # unknown age (fresh paste): don't rotate it blindly
-        age = now - datetime.fromisoformat(self.refreshed_at).timestamp()
+        age = now - datetime.fromisoformat(self.token_saved_at).timestamp()
         return age > self.settings.refresh_interval_min * 60
 
     def maybe_refresh(self) -> None:

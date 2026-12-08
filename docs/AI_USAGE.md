@@ -47,8 +47,8 @@
 
 ## 4. 出力の読み方
 
-- `-o json`（既定）を使う。stdout には JSON が 1 つだけ出る。
-- エラーは stderr に `{"error": {"code": "...", "message": "...", "details": {...}}}` の形で出る。
+- **必ず `--json` を付ける**（例: `mdx vm list --json`）。付けないと人向けの text で出る。stdout には JSON が 1 つだけ出る。以下の出力例はすべて `--json` を付けたもの。
+- `--json` を付けたとき、エラーは stderr に `{"error": {"code": "...", "message": "...", "details": {...}}}` の形で出る。
 - `<vm>` には UUID を使うのが確実。名前で指定して同名の VM が複数あると終了コード 2 になる。
 
 ### VM 一覧（`mdx vm list`）
@@ -94,14 +94,14 @@
 
 **「今動いている VM は何台？」**
 ```
-mdx vm list
+mdx vm list --json
 ```
 → `summary.project_running`（全体）と `summary.mine_running`（自分）を答える。誰の VM かまで知りたいときは `--all --status PowerON`。
 
 **「自分の VM を全部止めて」**
 ```
-mdx vm list --status PowerON
-mdx vm shutdown <id> --dry-run      # 1 台ずつ
+mdx vm list --status PowerON --json
+mdx vm shutdown <id> --dry-run --json      # 1 台ずつ
 ```
 → 一覧を見せて確認を取ってから `mdx vm shutdown <id> --yes --wait`。
 

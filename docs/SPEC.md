@@ -38,7 +38,7 @@ awscli と同じように `mdx <対象> <操作> [引数]` の形で使う。
 2. **所有者が分からない VM は他人の VM として扱う**（安全側に倒す）。
 3. **人が端末から操作していないときは、他人の VM への変更は一切しない。**
 4. **状態を変える操作はすべて記録する。**
-5. **出力は機械が読めること**（デフォルトは JSON、終了コードで結果の種類を区別する）。
+5. **出力は機械が読めること**（`--json` を付けると JSON で出す。終了コードで結果の種類を区別する）。
 
 ---
 
@@ -67,7 +67,6 @@ endpoint = "https://oprpl.mdx.jp"
 project = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"   # デフォルトのプロジェクト ID
 user = "shindo"                                    # 自分の識別名（監査ログと名前規約に使う）
 owner_prefix = "shindo-"                           # この接頭辞で始まる VM は自分のものとみなす（研究室の規約: `<ユーザー名>-`）。空文字なら無効
-output = "json"                                    # json | table | text
 refresh_interval_min = 30                          # 前回の更新からこの分数が経ったらトークンを更新する
 
 [profile.taura-lab]
@@ -79,15 +78,15 @@ project = "..."
 ```toml
 [default]
 token = "eyJ..."
-refreshed_at = "2026-12-04T13:00:00+09:00"
+token_saved_at = "2026-12-04T13:00:00+09:00"
 ```
 
 ### 2.4 設定値の優先順位
 
 上ほど優先される。
 
-1. コマンドラインのオプション（`--profile`、`--project`、`--output`、`--endpoint`）
-2. 環境変数（`MDX_PROFILE`、`MDX_PROJECT`、`MDX_OUTPUT`、`MDX_ENDPOINT`、`MDX_TOKEN`）
+1. コマンドラインのオプション（`--profile`、`--project`、`--endpoint`）
+2. 環境変数（`MDX_PROFILE`、`MDX_PROJECT`、`MDX_ENDPOINT`、`MDX_TOKEN`）
 3. `config.toml` / `credentials.toml` の該当プロファイル
 4. 組み込みの既定値
 
@@ -96,8 +95,8 @@ refreshed_at = "2026-12-04T13:00:00+09:00"
 ### 2.5 トークンの更新
 
 - `auto_refresh = true`（既定）のとき、コマンドを実行する前に次の条件で `POST /api/refresh/` を呼び、新しいトークンを `credentials.toml` に保存する。
-  - トークンが JWT で `iat`（または `orig_iat`）と `exp` を持つなら、有効期間の半分を過ぎたとき。`orig_iat` は更新しても変わらないため、`refreshed_at` のほうが新しければそちらを起点にする。
-  - そうでなければ、`refreshed_at` から `refresh_interval_min` 分以上経ったとき（`refreshed_at` が分からない、貼り付けたばかりのトークンは更新しない）。
+  - トークンが JWT で `iat`（または `orig_iat`）と `exp` を持つなら、有効期間の半分を過ぎたとき。`orig_iat` は更新しても変わらないため、`token_saved_at` のほうが新しければそちらを起点にする。
+  - そうでなければ、`token_saved_at` から `refresh_interval_min` 分以上経ったとき（`token_saved_at` が分からない、貼り付けたばかりのトークンは更新しない）。
 - API が 401 を返したら、1 回だけ更新してから再試行する。それでも 401 なら終了コード 3（認証エラー）で終わり、「ポータルでトークンを再発行して `mdx configure` してください」と案内する。
 - `credentials.toml` には `.lock` で排他ロック（`fcntl.flock`）を取ってから書き込む。一時ファイルに書いてから rename する。複数のコマンドを同時に実行しても壊れないようにするため。
 
@@ -111,7 +110,7 @@ refreshed_at = "2026-12-04T13:00:00+09:00"
 |---|---|
 | `--profile NAME` | 使うプロファイル |
 | `--project ID` | 対象のプロジェクト ID（デフォルトのプロジェクトを上書き） |
-| `--output {json,table,text}` / `-o` | 出力形式 |
+| `--json` / `--table` | 出力形式（§3.3）。コマンドの前にも後ろにも書ける |
 | `--endpoint URL` | API のベース URL |
 | `--no-color` | 色を付けない |
 | `--debug` | HTTP のリクエストとレスポンスを stderr に出す（トークンは伏せ字にする） |
@@ -127,11 +126,15 @@ refreshed_at = "2026-12-04T13:00:00+09:00"
 
 ### 3.3 出力形式
 
-- `json`（既定）: stdout に JSON を 1 つだけ出す。一覧は配列、単体はオブジェクトにする。
-- `table`: 人が読むための表。
-- `text`: タブ区切り。1 行に 1 件。`cut` や `awk` で扱いやすい形。
+既定は常に text。設定ファイルや環境変数では変えられない（誰の環境でも同じ結果になるようにするため）。
 
-エラーは**常に stderr** に出す。`json` のときは次の形にする。
+- 指定なし（text）: 一覧はタブ区切りで 1 行に 1 件（`cut` や `awk` で扱いやすい形）。単体は 1 行に 1 項目の `項目: 値`。
+- `--table`: 見出し付きの、桁をそろえた表。
+- `--json`: stdout に JSON を 1 つだけ出す。API の返り値（`raw`）も含む。
+
+`--json` と `--table` を両方付けるとエラー（終了コード 2）。`mdx api get` は常に JSON で出す。
+
+エラーは**常に stderr** に出す。`--json` のときは次の形にする。
 
 ```json
 {"error": {"code": "SAFETY_REFUSED", "message": "...", "details": {}}}
@@ -356,7 +359,7 @@ API の列は呼び出す mdx REST API。
 ### 7.1 configure / auth
 
 #### `mdx configure [--profile NAME]`
-対話形式で token / project / user / owner_prefix / output を設定する。
+対話形式で token / project / user / owner_prefix を設定する。
 **画面の文言はすべて英語**にする（エラーメッセージなど、CLI のほかの出力も英語で統一する）。
 端末（TTY）からでなければ実行できない（終了コード 11）。スクリプトからは `configure set` を使う。
 
@@ -389,7 +392,6 @@ Project [1]: 1
 
 Your user name (used for VM ownership) [shindo]:
 VM name prefix treated as yours [shindo-]:
-Default output format (json/table/text) [json]:
 
 ✔ Saved to ~/.mdxcli/config.toml and ~/.mdxcli/credentials.toml (profile: default)
   Try: mdx vm list
@@ -403,7 +405,7 @@ Default output format (json/table/text) [json]:
 - 受け取ったら `GET /api/project/assigned/` を呼んで有効か確かめる。無効なら `✘ Token is invalid or expired. Please issue a new one on the portal.` と出して、もう一度入力させる（3 回まで）。
 - プロジェクトは同じ API の結果から番号で選ばせる。1 件だけなら自動で選び、そのことを表示する。
 - user の既定値は OS のユーザー名。owner_prefix の既定値は `<user>-`。
-- 既に設定がある場合は、今の値を `[ ]` に既定値として出す。トークンは `Current token: eyJ...abcd (Enter to keep)` のように一部だけ見せ、Enter だけなら変えない。
+- 既に設定がある場合は、今の値を `[ ]` に既定値として出す。トークンは `Current token: eyJ0***abcd (Enter to keep)` のように一部だけ見せ、Enter だけなら変えない。
 - `--token-only` を付けると、トークンの入力だけを行う（再発行したときの更新用）。
 
 ##### スクリプト用
@@ -413,7 +415,16 @@ Default output format (json/table/text) [json]:
 
 #### `mdx auth status`（R）
 トークンを使って `GET /api/project/assigned/` を呼び、有効かどうかを返す。
-出力: `{"valid": true, "refreshed_at": "...", "profile": "default"}`
+出力: `valid`, `profile`, `token_source` と次の項目。
+
+| 項目 | 意味 |
+|---|---|
+| `token_saved_at` | トークンを保存した時刻（`configure` での貼り付け、または更新）。CLI が記録する |
+| `token_expires_at` | 有効期限。トークン（JWT）の `exp` から読む |
+| `token_remaining` | 残り時間（例: `2h 41m`）。切れていれば `expired` |
+
+時刻は `--json` では ISO 8601、それ以外では `2026-12-08 16:22` の形で出す。
+無効なら、再発行の手順を stderr に出して終了コード 3 で終わる。
 
 #### `mdx auth refresh`（R 扱い）
 `POST /api/refresh/` を呼び、新しいトークンを保存する。
@@ -453,8 +464,8 @@ JSON の出力:
 
 - `project_running` は `status == "PowerON"` の数。
 - 各 VM の、API が返すその他の項目は `raw` の下にそのまま入れる。
-- `table` のときは表の下に `プロジェクト全体: 24 台中 9 台稼働 / 自分: 3 台中 1 台稼働` と表示する。
-- `text` のときは stdout には VM の行だけを出し、summary は stderr に 1 行で出す（パイプで扱いやすくするため）。
+- `--table` のときは表の下に `Project: 9/24 running | Yours: 1/3 running` と表示する。
+- text のときは stdout には VM の行だけを出し、同じ内容の summary は stderr に 1 行で出す（パイプで扱いやすくするため）。
 
 `status` の値: `PowerON` / `PowerOFF` / `Deallocated` / `Suspended` / `NotFound` / `Deploying` / `Detached`（API の値をそのまま使う）。
 停止した VM は、数分後に mdx が自動で `Deallocated` にする（履歴では「自動休止」）。

@@ -204,7 +204,7 @@ def test_api_get(fake, run):
 
 
 def test_configure_shows_api_enablement_help_and_saves(fake, run, interactive, tmp_path):
-    r = run("configure", input="tok\nshindo\nshindo-\njson\n")
+    r = run("configure", input="tok\nshindo\nshindo-\n")
     assert r.exit_code == 0, r.output
     assert "mdx-help@mdx.jp" in r.stderr
     assert "enable API access" in r.stderr
@@ -252,7 +252,87 @@ def test_refreshed_token_is_not_refreshed_every_call(fake, monkeypatch):
     claims = {"orig_iat": now - 50 * 3600, "exp": now + 3 * 3600}
     tok = "h." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".s"
     c = client.MdxClient(config.load_settings(), token=tok)
-    c.refreshed_at = config.now_iso()
+    c.token_saved_at = config.now_iso()
     assert c.needs_refresh() is False
-    c.refreshed_at = None
+    c.token_saved_at = None
     assert c.needs_refresh() is True
+
+
+def test_mask_token():
+    from mdxcli.config import mask_token
+
+    assert mask_token("eyJ0abcdefghijklzaVO") == "eyJ0***zaVO"
+    assert mask_token("short") == "****"
+
+
+# ---- output format ----------------------------------------------------------------
+
+
+def test_text_is_default_even_with_old_output_setting(fake, run, tmp_path):
+    with open(tmp_path / "config.toml", "a") as fh:
+        fh.write('output = "json"\n')
+    r = run("vm", "list", json=False)
+    assert r.stdout.splitlines()[0] == f"{vm_uuid(1)}\tshindo-gpu01\tPowerON\tme\tprefix"
+    assert "2/6 running" in r.stderr
+    assert "name: shindo-gpu01" in run("vm", "describe", "shindo-gpu01", json=False).stdout.splitlines()
+
+
+def test_format_flags_work_before_and_after_the_command(fake, run):
+    after = run("vm", "list", "--json", json=False)
+    assert out(after) == out(run("--json", "vm", "list", json=False))
+    assert run("vm", "list", "--table", json=False).stdout.startswith("ID ")
+    assert run("configure", "list", "--table", json=False).stdout.startswith("FIELD ")
+
+
+def test_json_and_table_conflict(fake, run):
+    assert run("vm", "list", "--json", "--table", json=False).exit_code == 2
+    assert run("--json", "vm", "list", "--table", json=False).exit_code == 2
+
+
+def test_every_command_accepts_format_flags():
+    import click
+
+    from mdxcli.cli import cli
+
+    def leaves(cmd):
+        if isinstance(cmd, click.Group):
+            for sub in cmd.commands.values():
+                yield from leaves(sub)
+        else:
+            yield cmd
+
+    for cmd in leaves(cli):
+        assert {"json", "table"} <= {p.name for p in cmd.params}, cmd.name
+
+
+# ---- token times -------------------------------------------------------------------
+
+
+def _jwt(exp):
+    import base64
+
+    body = base64.urlsafe_b64encode(json.dumps({"orig_iat": exp - 10800, "exp": exp}).encode()).decode().rstrip("=")
+    return f"h.{body}.s"
+
+
+def test_auth_status_shows_expiry_and_reads_old_key(fake, run, tmp_path):
+    import time
+
+    tok = _jwt(int(time.time()) + 9000 + 30)
+    fake.valid_tokens = {tok}
+    cred = tmp_path / "credentials.toml"
+    cred.write_text(f'[default]\ntoken = "{tok}"\nrefreshed_at = "2026-12-08T13:22:50+09:00"\n')
+    cred.chmod(0o600)
+    data = out(run("auth", "status"))
+    assert data["token_saved_at"] == "2026-12-08T13:22:50+09:00"
+    assert data["token_remaining"] == "2h 30m"
+    assert "token_saved_at: 2026-12-08 13:22" in run("auth", "status", json=False).stdout
+
+
+def test_auth_status_expired(fake, run, tmp_path, monkeypatch):
+    monkeypatch.setenv("MDX_TOKEN", _jwt(1000000))
+    fake.valid_tokens = set()
+    r = run("auth", "status")
+    assert r.exit_code == 3
+    assert out(r)["token_remaining"] == "expired"
+    assert "--token-only" in r.stderr
