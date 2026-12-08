@@ -340,6 +340,12 @@ REQUESTED = {"start": "Start", "shutdown": "Shutdown", "stop": "Force stop", "re
 
 
 def vm_action(d: Data) -> None:
+    _vm_action(d)
+    if d.get("released_ip"):
+        click.echo(dim(f"  Global IP {d['released_ip']} {'would be' if d['dry_run'] else 'is being'} released."))
+
+
+def _vm_action(d: Data) -> None:
     name, what = bold(d["name"]), REQUESTED[d["action"]]
     if d["changed"]:
         if d.get("status_after"):

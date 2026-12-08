@@ -345,8 +345,10 @@ def _delete_acl(client: MdxClient, vm_id: str, rule: dict[str, Any], record: Any
     record("acl delete", acl=rule)
 
 
-def cleanup(client: MdxClient, project: str, vm_id: str, log: Any, record: Any) -> list[str]:
+def cleanup(client: MdxClient, project: str, vm_id: str, log: Any, record: Any, keep_login: bool = False) -> list[str]:
     """Remove the DNAT, ACL rules and ssh settings that mdx made for a VM. Returns what could not be removed.
+
+    keep_login: the VM will be used again, so remember its login user and key.
 
     Only sends the requests: mdx needs minutes to finish, and nobody has to wait for that.
     """
@@ -376,6 +378,8 @@ def cleanup(client: MdxClient, project: str, vm_id: str, log: Any, record: Any) 
             problems.append(f"ACL: {err.message}")
     if problems:
         save(vm_id, host=None)  # keep the IDs, so that cleaning up can be tried again
+    elif keep_login:
+        save(vm_id, host=None, acls=[])
     else:
         forget(vm_id)
     return problems

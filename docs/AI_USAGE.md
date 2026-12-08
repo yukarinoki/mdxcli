@@ -45,7 +45,7 @@
 |---|---|
 | `mdx vm start <vm>`（別名 `up`） | `--dry-run` → 確認 → `--yes --wait` |
 | `mdx vm shutdown <vm>` | 同上 |
-| `mdx vm deallocate <vm>`（別名 `down`） | 同上。計算資源を解放する（ディスクは残る）。稼働中ならシャットダウンも行われる。強制停止になる VM では終了コード 11 になるので、人に頼む |
+| `mdx vm deallocate <vm>`（別名 `down`） | 同上。計算資源を解放する（ディスクは残る）。`mdx` が作った DNAT と ACL も消えるので、`--dry-run` の `released_ip` にグローバル IP があれば、SSH のアドレスが変わることを伝える。稼働中ならシャットダウンも行われる。強制停止になる VM では終了コード 11 になるので、人に頼む |
 | `mdx vm reboot <vm>` | 同上 |
 | `mdx vm stop <vm>` | 利用者が明示的に強制停止を頼んだときだけ。同上 |
 | `mdx vm ssh-configure <vm>` | `--dry-run` で DNAT と ACL の変更を見せる → 確認 → `--yes`。数分かかる。VM をインターネットに公開し、共有のグローバル IP を 1 つ使うことを伝える。VM が停止中なら `--dry-run` は使えないので、先に `mdx vm start` の確認を取って起動する。`--from` は利用者が接続元を指定したときだけ付ける。終わったら出力の `command`（ssh コマンド）を伝える |

@@ -1196,3 +1196,60 @@ def test_ssh_configure_yes_has_limits(fake, run, ssh_home):
     assert run("vm", "ssh-configure", "shindo-gpu01", "--yes").exit_code == 11  # the user has settings of their own
     assert run("vm", "login", "shindo-gpu01").exit_code == 11
     assert fake.mutations() == []
+
+
+# ---- down releases the global IP --------------------------------------------------------
+
+
+def _with_ssh(fake, run):
+    """shindo-gpu01 with a DNAT and an ACL rule made by mdx. Returns the DNATs and rules that were there before."""
+    before = ([dict(d) for d in fake.dnats], [dict(a) for a in fake.acls])
+    assert run("vm", "ssh-configure", "shindo-gpu01", "--yes").exit_code == 0
+    fake.vms[vm_uuid(1)]["vmware_tools"] = {"status": "最新バージョンが実行されています"}
+    assert len(fake.dnats) == len(before[0]) + 1 and len(fake.acls) == len(before[1]) + 1
+    return before
+
+
+def test_down_releases_what_mdx_made_and_remembers_the_login(fake, run, ssh_home):
+    before = _with_ssh(fake, run)
+    r = run("vm", "down", "shindo-gpu01", "--dry-run")
+    assert out(r)["released_ip"] == "198.51.100.1" and len(fake.dnats) == len(before[0]) + 1
+    r = run("vm", "down", "shindo-gpu01", "--yes", "--wait")
+    assert (out(r)["status_after"], out(r)["released_ip"]) == ("Deallocated", "198.51.100.1")
+    assert (fake.dnats, fake.acls) == before
+    assert _state()["user"] == "mdx-user01" and _state()["identity_file"] and not _state()["host"]
+    assert "Host shindo-gpu01" not in ssh.ssh_config_path().read_text()
+
+    # and it can be set up again
+    fake.free_ips.append("198.51.100.1")
+    assert run("vm", "up", "shindo-gpu01", "--yes", "--wait").exit_code == 0
+    assert out(run("vm", "ssh-configure", "shindo-gpu01", "--yes"))["changed"] is True
+    assert len(fake.dnats) == len(before[0]) + 1
+
+
+def test_down_declined_and_other_power_commands_keep_the_global_ip(fake, run, ssh_home, monkeypatch):
+    before = _with_ssh(fake, run)
+    assert run("vm", "down", "shindo-gpu01").exit_code == 11
+    with monkeypatch.context() as m:
+        m.setattr(cli_mod.ui, "is_interactive", lambda: True)
+        r = run("vm", "down", "shindo-gpu01", input="n\n")
+        assert "198.51.100.1" in r.stderr and r.exit_code == 0
+    run("vm", "reboot", "shindo-gpu01", "--yes")
+    run("vm", "shutdown", "shindo-gpu01", "--yes")
+    assert len(fake.dnats) == len(before[0]) + 1
+
+
+def test_down_cleans_up_after_mdx_deallocated_the_vm_itself(fake, run, ssh_home):
+    before = _with_ssh(fake, run)
+    fake.vms[vm_uuid(1)]["status"] = "Deallocated"
+    assert run("vm", "down", "shindo-gpu01").exit_code == 11
+    assert out(run("vm", "down", "shindo-gpu01", "--yes"))["released_ip"] == "198.51.100.1"
+    assert (fake.dnats, fake.acls) == before
+    assert "released_ip" not in out(run("vm", "down", "shindo-gpu01"))  # nothing left to do
+
+
+def test_down_leaves_a_dnat_that_was_changed_on_the_portal(fake, run, ssh_home):
+    _with_ssh(fake, run)
+    fake.dnats[-1]["dst_address"] = "10.0.0.77"  # now someone else's
+    assert out(run("vm", "down", "shindo-gpu01", "--yes"))["released_ip"] is None
+    assert fake.dnats[-1]["dst_address"] == "10.0.0.77"

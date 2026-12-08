@@ -704,6 +704,14 @@ def _wait_status(app: App, v: dict[str, Any], targets: tuple[str, ...], timeout:
 def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, timeout, **api_kwargs):
     method, targets, noop, warning = POWER[action]
     v = app.resolve(vm_ref)
+    # The private IP usually changes at the next start. Until then a DNAT would only block a global IP,
+    # or even open the VM that gets the old address.
+    net = ssh.load().get(v["id"], {}) if action == "deallocate" and v["owner"] == "me" else {}
+    release = bool(net.get("dnat") or net.get("acls"))
+    global_ip = (net.get("dnat") or {}).get("pool_address")
+    if v["status"] in noop and release:  # e.g. mdx deallocated it by itself after a shutdown
+        _release_deallocated(app, v, global_ip, dry_run, yes)
+        return
     if v["status"] in noop:
         emit({"id": v["id"], "name": v["name"], "action": action, "changed": False, "dry_run": dry_run,
               "status_before": v["status"], "status_after": v["status"]}, app.output, pretty.vm_action)
@@ -714,16 +722,53 @@ def _power(app: App, action: str, vm_ref: str, dry_run, yes, not_mine, wait, tim
         else:  # mdx can't shut it down cleanly, so a human has to decide
             warning = [*warning, "VMware Tools is not running in this VM, so mdx will", "FORCE it off. Unsaved data may be lost."]
             yes = False
+    if release:
+        warning = [*warning, f"Its global IP ({global_ip}) is released, too." if global_ip else "Its SSH access is removed, too.",
+                   "`mdx vm login` sets up SSH again when you need it."]
     result = guarded_action(
         app.ctx(), level=W, action=action, vm=v, dry_run=dry_run, yes=yes, not_mine=not_mine, warning=warning,
         run=lambda: getattr(app.client, method)(v["id"], **api_kwargs),
     )
+    if action == "deallocate":
+        result["released_ip"] = global_ip if release and not result.get("aborted") else None
+    if result.get("changed") and release:
+        result["released_ip"] = _release_net(app, v)
     if result.get("changed") and wait:
         if action == "reboot":
             time.sleep(vms.POLL_INTERVAL)
         result["status_after"] = _wait_status(app, v, targets, timeout, f"{pretty.REQUESTED[action]} of {v['name']}")
     result.pop("response", None)
     emit(result, app.output, pretty.vm_action)
+
+
+def _release_net(app: App, v: dict[str, Any]) -> str | None:
+    """Remove the DNAT and ACL rules that mdx made for the VM. Doesn't wait for mdx to finish. Returns the released global IP."""
+    released = []
+    log = _net_record(app, v)
+
+    def record(command, **fields):
+        log(command, **fields)
+        if command == "dnat delete":
+            released.append(fields["dnat"]["pool_address"])
+
+    for problem in ssh.cleanup(app.client, app.project(), v["id"], ui.echo, record, keep_login=True):
+        ui.echo(ui._style(f"warning: could not remove {problem}. Try again: mdx vm down {v['name']}", "yellow"))
+    return released[0] if released else None
+
+
+def _release_deallocated(app: App, v: dict[str, Any], global_ip: str | None, dry_run: bool, yes: bool) -> None:
+    out = {"id": v["id"], "name": v["name"], "action": "deallocate", "changed": False, "dry_run": dry_run,
+           "status_before": v["status"], "status_after": v["status"], "released_ip": global_ip}
+    if not dry_run:
+        if not yes:
+            if not ui.is_interactive():
+                raise NeedsHuman("The VM is already deallocated, but its DNAT or ACL is still there. Pass --yes to remove it.", {"global_ip": global_ip})
+            ui.echo(f"{v['name']} is already deallocated, but still has {f'the global IP {global_ip}' if global_ip else 'an ACL rule'}.")
+            if not click.confirm("Release it?", default=True, err=True):
+                ui.echo("Aborted. Nothing was changed.")
+                return
+        out["released_ip"] = _release_net(app, v)
+    emit(out, app.output, pretty.vm_action)
 
 
 @vm.command("start")
@@ -759,7 +804,10 @@ def vm_stop(app: App, vm_ref, **kw):
 @_mutating_options
 @pass_app
 def vm_deallocate(app: App, vm_ref, **kw):
-    """Release the CPUs and GPUs of a VM, keeping its disks. Shuts it down if it is running."""
+    """Release the CPUs and GPUs of a VM, keeping its disks. Shuts it down if it is running.
+
+    Also releases the global IP (DNAT) and the ACL rules that mdx made for it.
+    """
     _power(app, "deallocate", vm_ref, **kw)
 
 
@@ -770,7 +818,7 @@ def _add_alias(name: str, command: click.Command, help: str) -> None:
 
 
 _add_alias("up", vm_start, "Same as `start`.")
-_add_alias("down", vm_deallocate, "Same as `deallocate`: shut down and release the CPUs and GPUs. The disks are kept.")
+_add_alias("down", vm_deallocate, "Same as `deallocate`: shut down and release the CPUs, GPUs and the global IP. The disks are kept.")
 
 
 @vm.command("reboot")

@@ -13,7 +13,7 @@ mdx vm init shindo-gpu01             # 自分の初期設定スクリプト（~/
 mdx vm alias shindo-gpu01 train      # 自分だけの名前を付ける
 
 mdx vm up shindo-gpu01               # 起動
-mdx vm down shindo-gpu01             # 停止して CPU・GPU を解放（ディスクは残る）
+mdx vm down shindo-gpu01             # 停止して CPU・GPU とグローバル IP を解放（ディスクは残る）
 mdx vm destroy shindo-gpu01          # VM をディスクごと削除
 
 mdx vm list                          # 自分の VM とプロジェクト全体の台数（--all で全員の VM）
