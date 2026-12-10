@@ -69,8 +69,8 @@ awscli と同じように `mdx <対象> <操作> [引数]` の形で使う。
 [default]
 endpoint = "https://oprpl.mdx.jp"
 project = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"   # デフォルトのプロジェクト ID
-user = "shindo"                                    # 自分の識別名（監査ログと名前規約に使う）
-owner_prefix = "shindo-"                           # この接頭辞で始まる VM は自分のものとみなす（研究室の規約: `<ユーザー名>-`）。空文字なら無効
+user = "suzuki"                                    # 自分の識別名（監査ログと名前規約に使う）
+owner_prefix = "suzuki-"                           # この接頭辞で始まる VM は自分のものとみなす（研究室の規約: `<ユーザー名>-`）。空文字なら無効
 refresh_below_min = 120                            # 残りがこの分数以下になったらトークンを更新する
 auto_refresh = true                                # false にすると自動では更新しない
 ssh_config = "~/.ssh/config"                       # Include を足す SSH の設定ファイル
@@ -213,10 +213,10 @@ API に所有者の情報がないため、CLI の側で「自分の VM」を判
   "projects": {
     "<project_id>": {
       "owned": {
-        "<vm_uuid>": {"name": "shindo-gpu01", "source": "create", "added_at": "2026-12-04T13:00:00+09:00"}
+        "<vm_uuid>": {"name": "suzuki-gpu01", "source": "create", "added_at": "2026-12-04T13:00:00+09:00"}
       },
       "excluded": {
-        "<vm_uuid>": {"name": "shindo-shared", "added_at": "..."}
+        "<vm_uuid>": {"name": "suzuki-shared", "added_at": "..."}
       },
       "aliases": {"train": "<vm_uuid>"},
       "pending": {}
@@ -281,9 +281,9 @@ VM 名は完全一致のときだけ受け付ける（大文字小文字も区�
 #### 自分の VM の stop（名前の入力は不要。y/N だけ）
 
 ```
-$ mdx vm stop shindo-gpu01
+$ mdx vm stop suzuki-gpu01
 ┌─ Confirm ────────────────────────────────────────────────────┐
-│  VM:     shindo-gpu01 (3f2a...)                              │
+│  VM:     suzuki-gpu01 (3f2a...)                              │
 │  Status: PowerON    Owner: me (prefix)                       │
 │                                                              │
 │  This will force power off the VM. Unsaved data may be lost. │
@@ -295,16 +295,16 @@ Continue? [y/N]:
 #### 自分の VM の destroy
 
 ```
-$ mdx vm destroy shindo-old
+$ mdx vm destroy suzuki-old
 ┌─ DELETE VM ──────────────────────────────────────────────────┐
-│  VM:     shindo-old (5b90...)                                │
+│  VM:     suzuki-old (5b90...)                                │
 │  Status: PowerOFF   Owner: me (registry)                     │
 │                                                              │
 │  The VM and all of its virtual disks will be deleted.        │
 │  This cannot be undone.                                      │
 │                                                              │
 │  Type the VM name to confirm:                                │
-│  > shindo-old_                                               │
+│  > suzuki-old_                                               │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -360,7 +360,7 @@ $ mdx vm destroy tanaka-exp --i-know-this-is-not-mine
 状態を変えるコマンド（W / C / D レベル、`adopt` / `disown` も含む）は、`--dry-run` や拒否されたものも含めて `~/.mdxcli/audit.log` に 1 行ずつ JSON で記録する。
 
 ```json
-{"ts":"2026-12-04T13:05:12+09:00","user":"shindo","profile":"default","project":"...","command":"vm shutdown","vm_id":"...","vm_name":"shindo-gpu01","owner":"me","owner_source":"prefix","dry_run":false,"forced_not_mine":false,"reason":null,"result":"ok","exit_code":0,"api_status":202}
+{"ts":"2026-12-04T13:05:12+09:00","user":"suzuki","profile":"default","project":"...","command":"vm shutdown","vm_id":"...","vm_name":"suzuki-gpu01","owner":"me","owner_source":"prefix","dry_run":false,"forced_not_mine":false,"reason":null,"result":"ok","exit_code":0,"api_status":202}
 ```
 
 `result` は `ok` / `refused` / `aborted`（確認で No と答えた） / `error` / `dry_run` / `detached`（`vm init` の途中で Ctrl-C を押した）のいずれか。DNAT と ACL の変更も記録する。
@@ -409,8 +409,8 @@ Select your default project:
   [2] ...
 Project [1]: 1
 
-Your user name (used for VM ownership) [shindo]:
-VM name prefix treated as yours [shindo-]:
+Your user name (used for VM ownership) [suzuki]:
+VM name prefix treated as yours [suzuki-]:
 
 ✔ Saved to ~/.mdxcli/config.toml and ~/.mdxcli/credentials.toml (profile: default)
   Try: mdx vm list
@@ -511,7 +511,7 @@ JSON の出力:
     "by_status": {"PowerON": 9, "PowerOFF": 14, "Deploying": 1}
   },
   "vms": [
-    {"id": "uuid", "name": "shindo-gpu01", "status": "PowerON", "owner": "me", "owner_source": "prefix", "alias": null, "raw": {}}
+    {"id": "uuid", "name": "suzuki-gpu01", "status": "PowerON", "owner": "me", "owner_source": "prefix", "alias": null, "raw": {}}
   ]
 }
 ```
@@ -614,7 +614,7 @@ API: `POST /api/vm/deploy/`
 spec ファイルの例:
 
 ```yaml
-vm_name: shindo-test
+vm_name: suzuki-test
 catalog: <catalog_id>        # mdx catalog list の ID
 template_name: <template>    # mdx catalog list の Template
 os_type: Linux

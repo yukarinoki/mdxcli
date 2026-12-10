@@ -24,9 +24,9 @@ class FakeMdx:
 
     def __init__(self):
         self.vms = {
-            vm_uuid(1): {"uuid": vm_uuid(1), "name": "shindo-gpu01", "status": "PowerON", "pack_type": "gpu", "pack_num": 2,
+            vm_uuid(1): {"uuid": vm_uuid(1), "name": "suzuki-gpu01", "status": "PowerON", "pack_type": "gpu", "pack_num": 2,
                          "service_networks": [{"segment": "Lab network", "ipv4_address": ["10.0.0.1"]}]},
-            vm_uuid(2): {"uuid": vm_uuid(2), "name": "shindo-old", "status": "PowerOFF"},
+            vm_uuid(2): {"uuid": vm_uuid(2), "name": "suzuki-old", "status": "PowerOFF"},
             vm_uuid(3): {"uuid": vm_uuid(3), "name": "tanaka-exp", "status": "PowerON", "pack_type": "cpu", "pack_num": 20},
             vm_uuid(4): {"uuid": vm_uuid(4), "name": "tanaka-off", "status": "PowerOFF"},
             vm_uuid(5): {"uuid": vm_uuid(5), "name": "dup", "status": "PowerOFF"},
@@ -73,7 +73,7 @@ class FakeMdx:
                 return httpx.Response(403, json={"detail": "no"})
             return httpx.Response(200, json={"count": 2, "results": [
                 {"username": "someone@example.ac.jp", "email": "tanaka@lab.example", "is_project_admin": True, "is_locked": False, "auth": "学認"},
-                {"username": "0001@example.ac.jp", "email": "shindo@lab.example", "is_project_admin": False, "is_locked": False, "auth": "学認"}]})
+                {"username": "0001@example.ac.jp", "email": "suzuki@lab.example", "is_project_admin": False, "is_locked": False, "auth": "学認"}]})
         if path == f"/api/catalog/project/{PROJECT}/":
             base = {"type": "template", "os_type": "Linux", "lower_limit_memory": 4, "lower_limit_disk": 40, "gpu_required": False, "login_username": "mdx-user"}
             return httpx.Response(200, json={"results": [
@@ -172,7 +172,7 @@ def fake(monkeypatch, tmp_path):
     for var in ("MDX_TOKEN", "MDX_PROFILE", "MDX_PROJECT", "MDX_ENDPOINT"):
         monkeypatch.delenv(var, raising=False)
     (tmp_path / "config.toml").write_text(
-        f'[default]\nproject = "{PROJECT}"\nuser = "shindo"\nowner_prefix = "shindo-"\n'
+        f'[default]\nproject = "{PROJECT}"\nuser = "suzuki"\nowner_prefix = "suzuki-"\n'
     )
     tok = tmp_path / "token"
     tok.write_text("tok\n")

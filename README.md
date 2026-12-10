@@ -7,14 +7,14 @@ mdx I の REST API を操作するコマンドラインツール（`mdx` コマ�
 mdx configure                        # 最初に 1 回。トークンとプロジェクトを設定する
 
 mdx vm create                        # 質問に答えて VM を作る
-mdx vm login shindo-gpu01            # SSH でログイン（必要なら起動し、DNAT と ACL も作る）
-mdx vm ssh-configure shindo-gpu01    # SSH の準備だけをして、ssh コマンドを表示
-mdx vm init shindo-gpu01             # 自分の初期設定スクリプト（~/.mdxcli/init.sh）を VM で実行
-mdx vm alias shindo-gpu01 train      # 自分だけの名前を付ける
+mdx vm login suzuki-gpu01            # SSH でログイン（必要なら起動し、DNAT と ACL も作る）
+mdx vm ssh-configure suzuki-gpu01    # SSH の準備だけをして、ssh コマンドを表示
+mdx vm init suzuki-gpu01             # 自分の初期設定スクリプト（~/.mdxcli/init.sh）を VM で実行
+mdx vm alias suzuki-gpu01 train      # 自分だけの名前を付ける
 
-mdx vm up shindo-gpu01               # 起動
-mdx vm down shindo-gpu01             # 停止して CPU・GPU とグローバル IP を解放（ディスクは残る）
-mdx vm destroy shindo-gpu01          # VM をディスクごと削除
+mdx vm up suzuki-gpu01               # 起動
+mdx vm down suzuki-gpu01             # 停止して CPU・GPU とグローバル IP を解放（ディスクは残る）
+mdx vm destroy suzuki-gpu01          # VM をディスクごと削除
 
 mdx vm list                          # 自分の VM とプロジェクト全体の台数（--all で全員の VM）
 mdx project points                   # 残りポイントと残り時間

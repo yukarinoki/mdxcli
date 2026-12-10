@@ -66,7 +66,7 @@
 {
   "summary": {"project_total": 24, "project_running": 9, "mine_total": 3, "mine_running": 1, "by_status": {"PowerON": 9, "PowerOFF": 15}},
   "vms": [
-    {"id": "uuid", "name": "shindo-gpu01", "status": "PowerON", "owner": "me", "owner_source": "prefix", "alias": null, "raw": {}}
+    {"id": "uuid", "name": "suzuki-gpu01", "status": "PowerON", "owner": "me", "owner_source": "prefix", "alias": null, "raw": {}}
   ]
 }
 ```
